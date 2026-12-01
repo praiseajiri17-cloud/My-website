@@ -1,0 +1,6 @@
+{
+  "name": "SAGE LUXURIES",
+  "description": "SAGE LUXURIES — The Standard of Sophistication. Luxury footwear, boots, designer slides, and collector watches delivered nationwide across Nigeria.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
