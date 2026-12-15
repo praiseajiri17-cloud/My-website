@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -11,9 +11,10 @@ import {
   ShieldCheck,
   Tag,
 } from 'lucide-react';
+import { useAuth } from '@clerk/react';
 import { NIGERIAN_STATES } from '../data/catalog';
 import { useStore } from '../context/StoreContext';
-import { requestPaystackInitialization } from '../services/integrations';
+import { createClerkSupabaseClient } from '../lib/supabaseClient';
 import { CustomerDetails, Order } from '../types/store';
 import { formatNaira, formatVariantSize } from '../utils/format';
 import { LuxuryImage } from '../components/LuxuryImage';
@@ -33,6 +34,10 @@ export const CheckoutPage: React.FC = () => {
     settings,
     pushToast,
   } = useStore();
+
+  const { getToken } = useAuth();
+  const [searchParams] = useSearchParams();
+  const paymentRef = searchParams.get('reference');
 
   const [paymentMethod, setPaymentMethod] = useState<'whatsapp' | 'paystack'>('whatsapp');
   const [customer, setCustomer] = useState<CustomerDetails>({
@@ -55,6 +60,34 @@ export const CheckoutPage: React.FC = () => {
   } | null>(null);
   const [paystackNotice, setPaystackNotice] = useState<string | null>(null);
   const [paystackLoading, setPaystackLoading] = useState(false);
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [verifiedPaymentResult, setVerifiedPaymentResult] = useState<any>(null);
+
+  useEffect(() => {
+    if (paymentRef) {
+      verifyPaystackPayment(paymentRef);
+    }
+  }, [paymentRef]);
+
+  async function verifyPaystackPayment(ref: string) {
+    setVerifyingPayment(true);
+    try {
+      const token = await getToken();
+      const supabaseClient = createClerkSupabaseClient(async () => token);
+      const { data, error } = await supabaseClient.functions.invoke('verify-payment', {
+        body: { reference: ref },
+      });
+      if (error || !data || !data.success) {
+        throw new Error(data?.message || error?.message || 'Payment verification failed');
+      }
+      setVerifiedPaymentResult(data);
+      pushToast('Payment Verified', `Order ${data.orderNumber} successfully paid!`, 'gold');
+    } catch (err: any) {
+      setPaystackNotice(err.message || 'Payment verification error');
+    } finally {
+      setVerifyingPayment(false);
+    }
+  }
 
   const validateCustomerForm = (): boolean => {
     if (
@@ -92,18 +125,26 @@ export const CheckoutPage: React.FC = () => {
     if (!validateCustomerForm()) return;
     setPaystackLoading(true);
     setPaystackNotice(null);
-    const res = await requestPaystackInitialization({
-      orderNumber: 'PENDING-PAYSTACK',
-      email: customer.email,
-      amountKobo: cartTotal * 100,
-      metadata: {
-        customerName: customer.fullName,
-        phone: customer.phone,
-        state: customer.state,
-      },
-    });
-    setPaystackLoading(false);
-    setPaystackNotice(res.message);
+    try {
+      const token = await getToken();
+      const supabaseClient = createClerkSupabaseClient(async () => token);
+      const { data, error } = await supabaseClient.functions.invoke('initialize-payment', {
+        body: { items: cart, customer },
+      });
+
+      if (error || !data || !data.status) {
+        throw new Error(data?.error || error?.message || 'Paystack initialization failed');
+      }
+
+      if (data.authorizationUrl) {
+        window.location.href = data.authorizationUrl;
+      } else {
+        throw new Error('No authorization URL received from Paystack');
+      }
+    } catch (err: any) {
+      setPaystackLoading(false);
+      setPaystackNotice(err.message || 'Payment initiation error');
+    }
   };
 
   const handleApplyCoupon = (e: React.FormEvent) => {
@@ -112,6 +153,63 @@ export const CheckoutPage: React.FC = () => {
     setCouponMsg({ ok: res.ok, text: res.message });
     if (res.ok) setCouponInput('');
   };
+
+  if (verifyingPayment) {
+    return (
+      <div className="bg-[#0A0A0B] text-[#F5F2EC] min-h-[70vh] flex flex-col items-center justify-center px-4 text-center space-y-4">
+        <ShieldCheck className="w-10 h-10 text-[#C9A86A] animate-pulse" />
+        <h1 className="font-serif text-3xl font-semibold">Verifying Paystack Payment...</h1>
+        <p className="text-sm text-[#9C978E]">Please wait while we cryptographically verify your transaction with Paystack and update order status.</p>
+      </div>
+    );
+  }
+
+  if (verifiedPaymentResult) {
+    return (
+      <div className="bg-[#0A0A0B] text-[#F5F2EC] min-h-screen py-14 px-4 sm:px-6">
+        <div className="max-w-2xl mx-auto bg-[#131316] border border-[#C9A86A]/40 p-6 sm:p-10 space-y-6">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="w-8 h-8 text-[#C9A86A] shrink-0" />
+            <div>
+              <p className="text-xs uppercase tracking-[0.18em] text-[#C9A86A] font-mono">
+                Order Number: {verifiedPaymentResult.orderNumber}
+              </p>
+              <h1 className="font-serif text-3xl font-semibold">
+                Payment Successful & Confirmed
+              </h1>
+            </div>
+          </div>
+
+          <p className="text-sm text-[#BDB7AB] leading-relaxed">
+            Your online payment of <strong className="text-[#F5F2EC]">{formatNaira(verifiedPaymentResult.amount)}</strong> was successfully verified via Paystack and recorded in SAGE LUXURIES.
+          </p>
+
+          <div className="p-4 bg-[#0A0A0B] border border-white/10 space-y-2 text-xs">
+            <div className="flex justify-between">
+              <span className="text-[#9C978E]">Transaction Reference:</span>
+              <span className="font-mono text-[#E2C994]">{verifiedPaymentResult.reference}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#9C978E]">Payment Status:</span>
+              <span className="text-emerald-400 font-medium">Paid & Processing</span>
+            </div>
+          </div>
+
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <Link
+              to={`/track-order?ref=${encodeURIComponent(verifiedPaymentResult.orderNumber)}`}
+              className="text-[#C9A86A] hover:text-[#E2C994] underline"
+            >
+              Track Order Status
+            </Link>
+            <Link to="/shop" className="text-[#9C978E] hover:text-[#F5F2EC]">
+              Return to Shop
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (completedWhatsAppOrder) {
     return (
@@ -398,8 +496,7 @@ export const CheckoutPage: React.FC = () => {
                     Online Payment (Paystack)
                   </p>
                   <p className="mt-1 text-xs text-[#9C978E]">
-                    Cards, USSD, and instant bank transfer powered by Paystack (Phase 3 server
-                    integration).
+                    Cards, USSD, and instant bank transfer securely powered by Paystack.
                   </p>
                 </button>
               </div>
@@ -424,7 +521,7 @@ export const CheckoutPage: React.FC = () => {
                   <div className="p-4 bg-[#0A0A0B] border border-white/10 space-y-2 text-xs text-[#BDB7AB]">
                     <div className="flex items-center gap-2 text-[#E2C994] font-medium">
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Paystack Secure Gateway — Phase 3 Readiness</span>
+                      <span>Paystack Secure Gateway — 256-Bit Encrypted Checkout</span>
                     </div>
                     <p className="leading-relaxed">
                       Card and automated Paystack bank verification require our secure

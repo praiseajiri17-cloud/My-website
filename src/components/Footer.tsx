@@ -1,5 +1,11 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { useUser } from '@clerk/react';
 import { Lock, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { buildConciergeWhatsAppUrl } from '../utils/format';
@@ -7,6 +13,11 @@ import { BrandMark } from './BrandMark';
 
 export const Footer: React.FC = () => {
   const { settings } = useStore();
+  const { user, isSignedIn } = useUser();
+  const isVerifiedAdmin =
+    isSignedIn &&
+    user?.primaryEmailAddress?.emailAddress?.toLowerCase() === 'praiseajiri17@gmail.com';
+
   const conciergeUrl = buildConciergeWhatsAppUrl(
     settings.whatsappNumber,
     'Hello SAGE LUXURIES, I would like styling or order assistance.'
@@ -176,14 +187,18 @@ export const Footer: React.FC = () => {
             <span>Currency: NGN (₦)</span>
             <span aria-hidden="true">·</span>
             <span>Nationwide Nigerian Courier</span>
-            <span aria-hidden="true">·</span>
-            <Link
-              to="/admin"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-[#C9A86A]/35 text-[#E2C994] hover:border-[#C9A86A] hover:bg-[#C9A86A]/10 transition-colors font-medium tracking-wide"
-            >
-              <Lock className="w-3 h-3 text-[#C9A86A]" />
-              <span>Admin Access</span>
-            </Link>
+            {isVerifiedAdmin && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Link
+                  to="/admin"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-[#C9A86A]/35 text-[#E2C994] hover:border-[#C9A86A] hover:bg-[#C9A86A]/10 transition-colors font-medium tracking-wide"
+                >
+                  <Lock className="w-3 h-3 text-[#C9A86A]" />
+                  <span>Admin Access</span>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </div>

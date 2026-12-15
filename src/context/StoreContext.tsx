@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { supabase } from '../lib/supabaseClient';
 import {
   ASSET_MANIFEST,
   CATEGORIES_META,
@@ -216,6 +217,7 @@ interface StoreContextValue {
   updateCategoryMeta: (next: CategoryMeta) => void;
   createCategory: (category: CategoryMeta) => { ok: boolean; message: string };
   deleteCategory: (slug: string) => { ok: boolean; message: string };
+  syncAllProductsToSupabase: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -653,6 +655,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       setOrders((prev) => [newOrder, ...prev]);
 
+      // Save order securely in Supabase database table 'orders'
+      supabase.from('orders').insert([
+        {
+          id: newOrder.id,
+          order_number: newOrder.orderNumber,
+          customer_clerk_id: 'guest-whatsapp',
+          customer: newOrder.customer,
+          items: newOrder.items,
+          subtotal: newOrder.subtotal,
+          discount_code: newOrder.discountCode,
+          discount_amount: newOrder.discountAmount,
+          delivery_fee: newOrder.deliveryFee,
+          total: newOrder.total,
+          payment_method: newOrder.paymentMethod,
+          payment_status: newOrder.paymentStatus,
+          order_status: newOrder.orderStatus,
+        }
+      ]).then(({ error }) => {
+        if (error) console.warn('[Supabase Order Insert Notice]:', error.message);
+      });
+
+      // Send automated email notification to admin via Supabase Edge Function & Resend
+      supabase.functions.invoke('send-order-email', {
+        body: { order: newOrder },
+      }).then(({ error }) => {
+        if (error) console.warn('[Admin Email Notification Notice]:', error.message);
+      });
+
       if (activeCoupon) {
         setCoupons((prev) =>
           prev.map((c) =>
@@ -669,6 +699,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           message: `${customer.fullName} (${customer.city}, ${customer.state}) — ₦${cartTotal.toLocaleString('en-NG')}`,
           createdAt: new Date().toISOString(),
           read: false,
+          orderId: newOrder.id,
         },
         ...prev,
       ]);
@@ -770,6 +801,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       setProducts(nextProducts);
+
+      // Upsert into Supabase database table 'products'
+      supabase.from('products').upsert([
+        {
+          id: nextProduct.id,
+          sku: nextProduct.sku,
+          name: nextProduct.name,
+          brand: nextProduct.brand,
+          category: nextProduct.category,
+          price: nextProduct.price,
+          compare_at_price: nextProduct.compareAtPrice,
+          stock: getProductTotalStock(nextProduct),
+          sizes: nextProduct.sizes,
+          images: nextProduct.images,
+          status: nextProduct.status,
+          is_active: nextProduct.isActive,
+          is_featured: nextProduct.isFeatured,
+          review_status: nextProduct.reviewStatus,
+          review_issues: nextProduct.reviewIssues,
+          watch_specs: nextProduct.watchSpecs,
+        }
+      ]).then(({ error }) => {
+        if (error) console.warn('[Supabase Product Upsert Notice]:', error.message);
+      });
+
       const statusLabel =
         resolvedStatus === 'published'
           ? 'Published to storefront'
@@ -781,6 +837,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     [products, pushToast]
   );
+
+  const syncAllProductsToSupabase = useCallback(async () => {
+    try {
+      const payload = products.map((p) => ({
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        brand: p.brand,
+        category: p.category,
+        price: p.price,
+        compare_at_price: p.compareAtPrice,
+        stock: getProductTotalStock(p),
+        sizes: p.sizes,
+        images: p.images,
+        status: p.status,
+        is_active: p.isActive,
+        is_featured: p.isFeatured,
+        review_status: p.reviewStatus,
+        review_issues: p.reviewIssues,
+        watch_specs: p.watchSpecs,
+      }));
+
+      const { error } = await supabase.from('products').upsert(payload);
+      if (error) {
+        pushToast('Sync Failed', error.message, 'error');
+        return { ok: false, error: error.message };
+      }
+      pushToast('Catalog Synced', `${products.length} products synchronized to Supabase DB.`, 'gold');
+      return { ok: true };
+    } catch (err: any) {
+      pushToast('Sync Failed', err.message || 'Unknown error', 'error');
+      return { ok: false, error: err.message };
+    }
+  }, [products, pushToast]);
 
   const setProductStatus = useCallback(
     (productId: string, status: ProductStatus) => {
@@ -1042,6 +1132,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     updateCategoryMeta,
     createCategory,
     deleteCategory,
+    syncAllProductsToSupabase,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

@@ -6,6 +6,7 @@
 import React, { useEffect } from 'react';
 import { MotionConfig } from 'motion/react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { ClerkProvider } from '@clerk/react';
 import { StoreProvider } from './context/StoreContext';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
@@ -24,6 +25,8 @@ import { WishlistPage } from './pages/WishlistPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { AdminPage } from './pages/AdminPage';
+
+const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 
 const ScrollToTop: React.FC = () => {
   const { pathname } = useLocation();
@@ -49,7 +52,7 @@ const StorefrontLayout: React.FC = () => {
 };
 
 export default function App() {
-  return (
+  const appContent = (
     <MotionConfig reducedMotion="user">
       <StoreProvider>
         <BrowserRouter>
@@ -78,4 +81,14 @@ export default function App() {
       </StoreProvider>
     </MotionConfig>
   );
+
+  if (clerkPubKey && clerkPubKey.trim() !== '') {
+    return (
+      <ClerkProvider publishableKey={clerkPubKey}>
+        {appContent}
+      </ClerkProvider>
+    );
+  }
+
+  return appContent;
 }

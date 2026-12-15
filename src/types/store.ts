@@ -181,6 +181,7 @@ export interface AdminNotification {
   message: string;
   createdAt: string;
   read: boolean;
+  orderId?: string;
 }
 
 export interface StoreSettings {

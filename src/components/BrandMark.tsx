@@ -4,12 +4,14 @@ interface BrandMarkProps {
   variant?: 'full' | 'monogram' | 'wordmark';
   size?: 'sm' | 'md' | 'lg';
   tone?: 'light' | 'dark';
+  responsiveHeader?: boolean;
 }
 
 export const BrandMark: React.FC<BrandMarkProps> = ({
   variant = 'full',
   size = 'md',
   tone = 'light',
+  responsiveHeader = false,
 }) => {
   const emblemSizes = {
     sm: 'w-7 h-7',
@@ -30,7 +32,7 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
       viewBox="0 0 40 40"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={`${emblemSizes[size]} shrink-0`}
+      className={`${responsiveHeader ? 'w-7 h-7 sm:w-8 sm:h-8' : emblemSizes[size]} shrink-0`}
       aria-hidden="true"
     >
       <rect
@@ -75,6 +77,19 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
         className={`font-serif font-semibold uppercase whitespace-nowrap shrink-0 ${textSizes[size]} ${inkColor}`}
       >
         SAGE LUXURIES
+      </span>
+    );
+  }
+
+  if (responsiveHeader) {
+    return (
+      <span className="inline-flex items-center gap-2 sm:gap-3 whitespace-nowrap shrink-0">
+        {emblem}
+        <span
+          className={`hidden min-[375px]:inline font-serif font-semibold uppercase whitespace-nowrap shrink-0 text-[12px] min-[430px]:text-sm sm:text-base xl:text-[17px] 2xl:text-lg tracking-[0.11em] min-[430px]:tracking-[0.16em] sm:tracking-[0.2em] ${inkColor}`}
+        >
+          SAGE LUXURIES
+        </span>
       </span>
     );
   }
