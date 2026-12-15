@@ -133,7 +133,7 @@ serve(async (req) => {
       );
     }
 
-    const deliveryFee = calculatedSubtotal >= 500000 ? 0 : 15000;
+    const deliveryFee = 4000;
     const total = calculatedSubtotal + deliveryFee;
     const amountKobo = Math.round(total * 100);
 

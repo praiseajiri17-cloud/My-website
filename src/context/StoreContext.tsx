@@ -268,9 +268,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [notifications, setNotifications] = useState<AdminNotification[]>(() =>
     readStorage('sage_notifications_v2', INITIAL_NOTIFICATIONS)
   );
-  const [settings, setSettings] = useState<StoreSettings>(() =>
-    readStorage('sage_settings_v1', DEFAULT_SETTINGS)
-  );
+  const [settings, setSettings] = useState<StoreSettings>(() => {
+    const v2 = readStorage<StoreSettings | null>('sage_settings_v2', null);
+    if (v2) return v2;
+    const v1 = readStorage<StoreSettings | null>('sage_settings_v1', null);
+    if (v1) {
+      return {
+        ...DEFAULT_SETTINGS,
+        ...v1,
+        fixedDeliveryFee: 4000,
+      };
+    }
+    return DEFAULT_SETTINGS;
+  });
   const [newsletterEmails, setNewsletterEmails] = useState<string[]>(() =>
     readStorage('sage_newsletter_v1', [])
   );
@@ -310,7 +320,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     writeStorage('sage_notifications_v2', notifications);
   }, [notifications]);
   useEffect(() => {
-    writeStorage('sage_settings_v1', settings);
+    writeStorage('sage_settings_v2', settings);
   }, [settings]);
   useEffect(() => {
     writeStorage('sage_newsletter_v1', newsletterEmails);
@@ -342,7 +352,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         } catch {
           // ignore
         }
-      } else if (e.key === 'sage_settings_v1' && e.newValue) {
+      } else if (e.key === 'sage_settings_v2' && e.newValue) {
         try {
           setSettings(JSON.parse(e.newValue) as StoreSettings);
         } catch {

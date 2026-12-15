@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   email: 'talktosage001@gmail.com',
   location: 'Benin City, Edo State, Nigeria',
   currencySymbol: '₦',
-  fixedDeliveryFee: 7500,
+  fixedDeliveryFee: 4000,
   freeDeliveryThreshold: 250000,
   enableFreeDeliveryThreshold: false,
 };
