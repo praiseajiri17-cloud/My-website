@@ -56,7 +56,18 @@ serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     const paystackSecretKey = Deno.env.get('PAYSTACK_SECRET_KEY') ?? '';
-    const callbackBaseUrl = Deno.env.get('CALLBACK_URL');
+
+    const body = await req.json().catch(() => ({}));
+    const { items, customer, callbackUrl } = body;
+
+    const requestOrigin = req.headers.get('origin');
+    const safeClientCallback =
+      typeof callbackUrl === 'string' && /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(callbackUrl)
+        ? callbackUrl.split('?')[0]
+        : requestOrigin && /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(requestOrigin)
+        ? `${requestOrigin.replace(/\/+$/, '')}/checkout`
+        : undefined;
+    const callbackBaseUrl = safeClientCallback || Deno.env.get('CALLBACK_URL');
 
     if (!callbackBaseUrl || !paystackSecretKey || !supabaseUrl || !supabaseServiceKey) {
       console.error('[initialize-payment] Missing server configuration env vars');
@@ -68,8 +79,6 @@ serve(async (req) => {
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    const body = await req.json().catch(() => ({}));
-    const { items, customer } = body;
     if (!items || !Array.isArray(items) || items.length === 0 || !customer) {
       console.error('[initialize-payment] Invalid payload - items or customer missing');
       return new Response(JSON.stringify({ error: 'Cart items and customer details are required' }), {
@@ -133,32 +142,69 @@ serve(async (req) => {
       );
     }
 
+    // Apply verified privilege coupon if passed
+    const cleanCode = typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : '';
+    let discountAmount = 0;
+    let appliedCode: string | null = null;
+    if (cleanCode === 'SAGE10' && calculatedSubtotal >= 100000) {
+      discountAmount = Math.round(calculatedSubtotal * 0.1);
+      appliedCode = 'SAGE10';
+    } else if (cleanCode === 'OBSIDIAN15' && calculatedSubtotal >= 120000) {
+      discountAmount = Math.min(15000, calculatedSubtotal);
+      appliedCode = 'OBSIDIAN15';
+    }
+
     const deliveryFee = 4000;
-    const total = calculatedSubtotal + deliveryFee;
+    const total = Math.max(0, calculatedSubtotal - discountAmount + deliveryFee);
     const amountKobo = Math.round(total * 100);
 
     const reference = `SL-PAY-${crypto.randomUUID()}`;
     const orderNumber = `SL-2026-${crypto.randomUUID().substring(0, 8).toUpperCase()}`;
     const orderId = `ord-${Date.now()}`;
+    const nowIso = new Date().toISOString();
 
     // Create pending order linked to verified Clerk user ID (sub claim)
-    const { error: orderError } = await supabase.from('orders').insert({
+    let orderInsert = await supabase.from('orders').insert({
       id: orderId,
       order_number: orderNumber,
       customer_clerk_id: verifiedUser.userId,
       customer,
       items: validatedItems,
       subtotal: calculatedSubtotal,
+      discount_code: appliedCode,
+      discount_amount: discountAmount,
       delivery_fee: deliveryFee,
       total,
       payment_method: 'paystack',
       payment_status: 'Pending Verification',
-      order_status: 'Pending Confirmation',
+      order_status: 'Awaiting Payment',
       payment_reference: reference,
+      created_at: nowIso,
+      updated_at: nowIso,
     });
 
-    if (orderError) {
-      console.error('[initialize-payment] Order insert error:', orderError);
+    if (orderInsert.error && orderInsert.error.code === '42703') {
+      orderInsert = await supabase.from('orders').insert({
+        id: orderId,
+        order_number: orderNumber,
+        customer_clerk_id: verifiedUser.userId,
+        customer,
+        items: validatedItems,
+        subtotal: calculatedSubtotal,
+        discount_code: appliedCode,
+        discount_amount: discountAmount,
+        delivery_fee: deliveryFee,
+        total,
+        payment_method: 'paystack',
+        payment_status: 'Pending Verification',
+        order_status: 'Awaiting Payment',
+        payment_reference: reference,
+        created_at: nowIso,
+      });
+    }
+
+    if (orderInsert.error) {
+      console.error('[initialize-payment] Order insert error:', orderInsert.error);
       await supabase.rpc('release_cart_stock', {
         p_items: validatedItems.map(i => ({ productId: i.productId, size: i.size, quantity: i.quantity })),
       });
@@ -167,6 +213,18 @@ serve(async (req) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+
+    await supabase.from('order_status_history').insert({
+      order_id: orderId,
+      previous_status: null,
+      new_status: 'Awaiting Payment',
+      previous_payment_status: null,
+      new_payment_status: 'Pending Verification',
+      note: 'Paystack checkout initialized',
+      changed_by_clerk_id: verifiedUser.userId,
+      changed_by_email: typeof customer.email === 'string' ? customer.email : verifiedUser.email ?? null,
+      created_at: nowIso,
+    });
 
     // Initialize Paystack transaction securely server-side
     const paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {

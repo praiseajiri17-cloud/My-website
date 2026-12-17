@@ -14,7 +14,7 @@ export const CollectionsPage: React.FC = () => {
       <section className="border-b border-white/10 bg-[#0E0E11]">
         <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-16 py-14 lg:py-20 space-y-4">
           <p className="text-xs uppercase tracking-[0.22em] text-[#C9A86A]">
-            The Lookbook · {categories.length} Signature Divisions
+            The Lookbook
           </p>
           <h1 className="font-serif text-4xl sm:text-5xl font-semibold text-[#F5F2EC] max-w-3xl">
             Curated Footwear &amp; Horology for Every Setting
@@ -48,18 +48,18 @@ export const CollectionsPage: React.FC = () => {
               transition={{ duration: 0.45 }}
               className="pb-10 lg:pb-16 border-b border-white/10 last:border-b-0 last:pb-0 space-y-5"
             >
-              {/* Mobile Strict Alternating 2-Column Split Row */}
-              <div className="grid grid-cols-2 lg:hidden gap-3 items-stretch bg-[#131316] border border-white/10 overflow-hidden">
+              {/* Mobile Clean Split Row */}
+              <div className="grid grid-cols-12 lg:hidden items-stretch bg-[#131316] border border-white/10 overflow-hidden">
                 <div
-                  className={`p-4 flex flex-col justify-between gap-3 min-w-0 ${
+                  className={`col-span-7 p-4 flex flex-col justify-between gap-3 min-w-0 ${
                     isEven ? 'order-2' : 'order-1'
                   }`}
                 >
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#C9A86A]">
-                      {String(idx + 1).padStart(2, '0')} · {cat.headline}
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="text-[10px] uppercase tracking-[0.14em] text-[#C9A86A]">
+                      {cat.headline}
                     </div>
-                    <h2 className="font-serif text-xl font-semibold text-[#F5F2EC] leading-snug">
+                    <h2 className="font-serif text-lg sm:text-xl font-semibold text-[#F5F2EC] leading-snug break-words">
                       {cat.name}
                     </h2>
                     <p className="text-xs text-[#BDB7AB] line-clamp-3 leading-relaxed">
@@ -69,7 +69,7 @@ export const CollectionsPage: React.FC = () => {
 
                   <Link
                     to={collectionUrl}
-                    className="h-9 px-3 bg-[#C9A86A] text-[#0A0A0B] text-[11px] font-semibold uppercase tracking-[0.12em] inline-flex items-center justify-center gap-1.5 self-start"
+                    className="h-9 px-3.5 bg-[#C9A86A] text-[#0A0A0B] text-[11px] font-semibold uppercase tracking-[0.12em] inline-flex items-center justify-center gap-1.5 self-start"
                   >
                     <span>Explore</span>
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -78,25 +78,26 @@ export const CollectionsPage: React.FC = () => {
 
                 <Link
                   to={collectionUrl}
-                  className={`aspect-[4/5] sm:aspect-[4/3] bg-[#0A0A0B] overflow-hidden ${
-                    isEven ? 'order-1' : 'order-2'
+                  className={`col-span-5 min-h-[156px] bg-[#0A0A0B] p-2.5 flex items-center justify-center overflow-hidden ${
+                    isEven ? 'order-1 border-r border-white/8' : 'order-2 border-l border-white/8'
                   }`}
                 >
-                  <LuxuryImage src={cat.image} alt={cat.name} />
+                  <LuxuryImage src={cat.image} alt={cat.name} fit="contain" />
                 </Link>
               </div>
 
               {/* Desktop Editorial 12-Column Alternating Layout */}
               <div className="hidden lg:grid lg:grid-cols-12 gap-12 items-stretch">
                 <div
-                  className={`lg:col-span-6 min-h-[420px] bg-[#131316] border border-white/10 overflow-hidden ${
+                  className={`lg:col-span-6 min-h-[400px] bg-[#0A0A0B] border border-white/10 p-6 flex items-center justify-center overflow-hidden ${
                     isEven ? 'lg:order-2' : ''
                   }`}
                 >
                   <LuxuryImage
                     src={cat.image}
                     alt={cat.name}
-                    className="w-full h-full object-cover"
+                    fit="contain"
+                    className="w-full h-full"
                   />
                 </div>
 
@@ -106,10 +107,8 @@ export const CollectionsPage: React.FC = () => {
                   }`}
                 >
                   <div className="space-y-4">
-                    <div className="flex items-center gap-3 text-xs uppercase tracking-[0.18em] text-[#C9A86A]">
-                      <span className="font-mono">{String(idx + 1).padStart(2, '0')}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{cat.headline}</span>
+                    <div className="text-xs uppercase tracking-[0.18em] text-[#C9A86A]">
+                      {cat.headline}
                     </div>
                     <h2 className="font-serif text-4xl font-semibold text-[#F5F2EC]">
                       {cat.name}
@@ -122,7 +121,7 @@ export const CollectionsPage: React.FC = () => {
                   {catProducts.length > 0 && (
                     <div className="space-y-2.5">
                       <p className="text-[11px] uppercase tracking-[0.16em] text-[#8E897F]">
-                        Featured Pieces ({catProducts.length})
+                        Featured Pieces
                       </p>
                       <div className="divide-y divide-white/8 border-t border-b border-white/8">
                         {catProducts.slice(0, 3).map((item) => (

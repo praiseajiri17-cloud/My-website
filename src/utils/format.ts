@@ -1,4 +1,4 @@
-import { CustomerDetails, OrderItem } from '../types/store';
+import { CanonicalOrderStatus, CustomerDetails, OrderItem, OrderStatus } from '../types/store';
 
 export function formatNaira(amount: number): string {
   return `₦${Math.round(amount).toLocaleString('en-NG')}`;
@@ -14,8 +14,43 @@ export function formatShortDate(isoDate: string): string {
   });
 }
 
+export function formatDateTime(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  return date.toLocaleString('en-NG', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function normalizeOrderStatus(status: OrderStatus | string): CanonicalOrderStatus {
+  if (status === 'Pending Confirmation') return 'Awaiting Payment';
+  if (status === 'Quality Inspection') return 'Processing';
+  const valid: CanonicalOrderStatus[] = [
+    'Awaiting Payment',
+    'Payment Received',
+    'Processing',
+    'Ready for Dispatch',
+    'Dispatched',
+    'Delivered',
+    'Cancelled',
+  ];
+  return (valid.includes(status as CanonicalOrderStatus) ? status : 'Awaiting Payment') as CanonicalOrderStatus;
+}
+
 export function sanitizeWhatsappDigits(phone: string): string {
   return phone.replace(/[^\d]/g, '');
+}
+
+export function normalizeNigerianWhatsAppDigits(phone: string): string {
+  const digits = sanitizeWhatsappDigits(phone);
+  if (digits.startsWith('0') && digits.length === 11) {
+    return `234${digits.slice(1)}`;
+  }
+  return digits;
 }
 
 export interface WhatsAppOrderPayload {
@@ -87,6 +122,45 @@ export function buildWhatsAppOrderUrl(payload: WhatsAppOrderPayload): string {
 export function buildConciergeWhatsAppUrl(whatsappBusinessNumber: string, text: string): string {
   const digits = sanitizeWhatsappDigits(whatsappBusinessNumber);
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+export function buildCustomerStatusNotificationMessage(params: {
+  customerName: string;
+  orderNumber: string;
+  orderStatus: OrderStatus | string;
+  paymentStatus?: string;
+  trackingUrl?: string;
+}): string {
+  const statusLabel = normalizeOrderStatus(params.orderStatus);
+  const lines = [
+    `Hello ${params.customerName},`,
+    ``,
+    `Update on your *SAGE LUXURIES* order *${params.orderNumber}*:`,
+    `• Order Status: *${statusLabel}*`,
+  ];
+  if (params.paymentStatus) {
+    lines.push(`• Payment Status: ${params.paymentStatus}`);
+  }
+  if (params.trackingUrl) {
+    lines.push(``);
+    lines.push(`Track your order timeline anytime: ${params.trackingUrl}`);
+  }
+  lines.push(``);
+  lines.push(`Thank you for choosing SAGE LUXURIES.`);
+  return lines.join('\n');
+}
+
+export function buildCustomerStatusWhatsAppUrl(params: {
+  customerPhone: string;
+  customerName: string;
+  orderNumber: string;
+  orderStatus: OrderStatus | string;
+  paymentStatus?: string;
+  trackingUrl?: string;
+}): string {
+  const digits = normalizeNigerianWhatsAppDigits(params.customerPhone);
+  const message = buildCustomerStatusNotificationMessage(params);
+  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
 export function generateOrderNumber(): string {

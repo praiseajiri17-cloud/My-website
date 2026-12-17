@@ -9,13 +9,20 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
+  Copy,
+  CreditCard,
   Edit3,
+  ExternalLink,
   FolderTree,
   LayoutDashboard,
+  Mail,
   Menu,
+  MessageCircle,
   MessageSquare,
   Package,
   Plus,
+  RefreshCw,
   Search,
   Settings as SettingsIcon,
   ShieldAlert,
@@ -36,19 +43,31 @@ import { STUDIO_MEDIA_PRESETS } from '../data/catalog';
 import { getIntegrationReadiness } from '../services/integrations';
 import { getMediaStorageArchitecture } from '../services/mediaUpload';
 import {
+  CanonicalOrderStatus,
   Coupon,
   DEFAULT_COLLECTIONS,
+  ORDER_STATUS_WORKFLOW,
   Order,
   OrderStatus,
+  PAYMENT_STATUS_OPTIONS,
   PaymentStatus,
   Product,
   ProductStatus,
   StoreSettings,
 } from '../types/store';
-import { formatNaira, formatShortDate, formatVariantSize } from '../utils/format';
+import {
+  buildCustomerStatusNotificationMessage,
+  buildCustomerStatusWhatsAppUrl,
+  formatDateTime,
+  formatNaira,
+  formatShortDate,
+  formatVariantSize,
+  normalizeOrderStatus,
+} from '../utils/format';
 import { BrandMark } from '../components/BrandMark';
 import { LuxuryImage } from '../components/LuxuryImage';
 import { ProductEditorModal } from '../components/admin/ProductEditorModal';
+import { supabase } from '../lib/supabaseClient';
 
 type AdminSection =
   | 'overview'
@@ -77,21 +96,9 @@ const NAV_ITEMS: Array<{ id: AdminSection; label: string; icon: React.ComponentT
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 
-const ORDER_STATUSES: OrderStatus[] = [
-  'Pending Confirmation',
-  'Processing',
-  'Quality Inspection',
-  'Dispatched',
-  'Delivered',
-  'Cancelled',
-];
+const ORDER_STATUSES: CanonicalOrderStatus[] = [...ORDER_STATUS_WORKFLOW];
 
-const PAYMENT_STATUSES: PaymentStatus[] = [
-  'Awaiting WhatsApp Confirmation',
-  'Pending Verification',
-  'Paid',
-  'Unpaid',
-];
+const PAYMENT_STATUSES: PaymentStatus[] = [...PAYMENT_STATUS_OPTIONS];
 
 export const AdminPage: React.FC = () => {
   const {
@@ -109,6 +116,9 @@ export const AdminPage: React.FC = () => {
     deleteProduct,
     updateProductStock,
     updateOrderStatus,
+    adminOrdersLoading,
+    adminOrdersError,
+    refreshAdminOrders,
     upsertCoupon,
     toggleCouponActive,
     deleteCoupon,
@@ -121,6 +131,7 @@ export const AdminPage: React.FC = () => {
     createCategory,
     deleteCategory,
     syncAllProductsToSupabase,
+    pushToast,
   } = useStore();
 
   const { isLoaded: isAuthLoaded, isSignedIn, userId, getToken } = useAuth();
@@ -151,7 +162,16 @@ export const AdminPage: React.FC = () => {
 
   // Order state
   const [orderSearch, setOrderSearch] = useState('');
+  const [orderMethodFilter, setOrderMethodFilter] = useState<'all' | 'whatsapp' | 'paystack'>('all');
+  const [orderPaymentFilter, setOrderPaymentFilter] = useState<'all' | PaymentStatus>('all');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | CanonicalOrderStatus>('all');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [draftOrderStatus, setDraftOrderStatus] = useState<CanonicalOrderStatus>('Awaiting Payment');
+  const [draftPaymentStatus, setDraftPaymentStatus] = useState<PaymentStatus>('Awaiting WhatsApp Confirmation');
+  const [draftStatusNote, setDraftStatusNote] = useState('');
+  const [savingOrderUpdate, setSavingOrderUpdate] = useState(false);
+  const [sendingStatusEmail, setSendingStatusEmail] = useState(false);
+  const [orderActionFeedback, setOrderActionFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Coupon state
   const [newCouponCode, setNewCouponCode] = useState('');
@@ -162,6 +182,14 @@ export const AdminPage: React.FC = () => {
 
   // Settings local draft
   const [settingsDraft, setSettingsDraft] = useState<StoreSettings>(settings);
+
+  useEffect(() => {
+    if (!selectedOrder) return;
+    setDraftOrderStatus(normalizeOrderStatus(selectedOrder.orderStatus));
+    setDraftPaymentStatus(selectedOrder.paymentStatus);
+    setDraftStatusNote('');
+    setOrderActionFeedback(null);
+  }, [selectedOrder?.id]);
 
   useEffect(() => {
     if (!isAuthLoaded || !isUserLoaded) {
@@ -175,8 +203,6 @@ export const AdminPage: React.FC = () => {
     const allEmails = user.emailAddresses?.map((e) => e.emailAddress.trim().toLowerCase()) ?? [];
     const targetEmail = 'praiseajiri17@gmail.com';
 
-    console.log('[Sage Luxuries Admin Check] Logged-in user email addresses:', { primaryEmail, allEmails });
-
     const isTargetEmail = primaryEmail === targetEmail || allEmails.includes(targetEmail);
 
     if (!isTargetEmail) {
@@ -187,16 +213,17 @@ export const AdminPage: React.FC = () => {
     // Immediately set admin true for verified target email while running background verification
     setIsAdmin(true);
 
-    async function verifyAdmin() {
+    async function verifyAndLoadAdminData() {
       try {
         const client = createClerkSupabaseClient(getToken);
         await client.rpc('is_admin');
       } catch (err) {
         console.warn('[Sage Luxuries] Admin RPC background check notice:', err);
       }
+      await refreshAdminOrders(getToken);
     }
-    verifyAdmin();
-  }, [isAuthLoaded, isUserLoaded, isSignedIn, user, userId, getToken]);
+    verifyAndLoadAdminData();
+  }, [isAuthLoaded, isUserLoaded, isSignedIn, user, userId, getToken, refreshAdminOrders]);
 
   const unreadNotifications = notifications.filter((n) => !n.read).length;
   const integrationStatus = getIntegrationReadiness();
@@ -231,7 +258,12 @@ export const AdminPage: React.FC = () => {
   const totalRevenue = useMemo(
     () =>
       orders
-        .filter((o) => o.orderStatus !== 'Cancelled')
+        .filter(
+          (o) =>
+            normalizeOrderStatus(o.orderStatus) !== 'Cancelled' &&
+            o.paymentStatus !== 'Failed' &&
+            o.paymentStatus !== 'Abandoned'
+        )
         .reduce((sum, o) => sum + o.total, 0),
     [orders]
   );
@@ -311,14 +343,104 @@ export const AdminPage: React.FC = () => {
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
-    if (!q) return orders;
-    return orders.filter(
-      (o) =>
+    return orders.filter((o) => {
+      if (orderMethodFilter !== 'all' && o.paymentMethod !== orderMethodFilter) {
+        return false;
+      }
+      if (orderPaymentFilter !== 'all' && o.paymentStatus !== orderPaymentFilter) {
+        return false;
+      }
+      if (
+        orderStatusFilter !== 'all' &&
+        normalizeOrderStatus(o.orderStatus) !== orderStatusFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         o.orderNumber.toLowerCase().includes(q) ||
         o.customer.fullName.toLowerCase().includes(q) ||
-        o.customer.state.toLowerCase().includes(q)
+        o.customer.phone.toLowerCase().includes(q) ||
+        o.customer.email.toLowerCase().includes(q) ||
+        o.customer.city.toLowerCase().includes(q) ||
+        o.customer.state.toLowerCase().includes(q) ||
+        (o.paymentReference ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, orderSearch, orderMethodFilter, orderPaymentFilter, orderStatusFilter]);
+
+  const handleSaveOrderStatusUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrder || savingOrderUpdate) return;
+    setSavingOrderUpdate(true);
+    setOrderActionFeedback(null);
+
+    const res = await updateOrderStatus(
+      selectedOrder.id,
+      draftOrderStatus,
+      draftPaymentStatus,
+      {
+        note: draftStatusNote.trim() || undefined,
+        getToken,
+      }
     );
-  }, [orders, orderSearch]);
+
+    setSavingOrderUpdate(false);
+
+    if (!res.ok) {
+      setOrderActionFeedback({
+        ok: false,
+        text: res.error || 'Could not persist status update to Supabase.',
+      });
+      return;
+    }
+
+    if (res.order) {
+      setSelectedOrder(res.order);
+    }
+    setDraftStatusNote('');
+    setOrderActionFeedback({
+      ok: true,
+      text: `Order status saved as "${draftOrderStatus}" (${draftPaymentStatus}) and logged to history.`,
+    });
+  };
+
+  const handleSendStatusEmail = async () => {
+    if (!selectedOrder || sendingStatusEmail) return;
+    setSendingStatusEmail(true);
+    setOrderActionFeedback(null);
+    try {
+      const { data, error } = await supabase.functions.invoke('send-order-email', {
+        body: {
+          type: 'status-update',
+          order: selectedOrder,
+          note: draftStatusNote.trim() || undefined,
+          siteUrl: typeof window !== 'undefined' ? window.location.origin : '',
+        },
+      });
+      if (error || !data?.success) {
+        setOrderActionFeedback({
+          ok: false,
+          text:
+            data?.error ||
+            error?.message ||
+            'Email delivery could not complete. Use "Notify via WhatsApp" below for instant client messaging.',
+        });
+      } else {
+        setOrderActionFeedback({
+          ok: true,
+          text: `Status email sent to ${data.sentTo}.`,
+        });
+      }
+    } catch (err: any) {
+      setOrderActionFeedback({
+        ok: false,
+        text: err?.message || 'Unable to trigger customer status email.',
+      });
+    } finally {
+      setSendingStatusEmail(false);
+    }
+  };
 
   const handleCreateCoupon = (e: React.FormEvent) => {
     e.preventDefault();
@@ -619,12 +741,21 @@ export const AdminPage: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-white/8">
                         {orders.slice(0, 5).map((ord) => (
-                          <tr key={ord.id} className="hover:bg-white/[0.02]">
+                          <tr
+                            key={ord.id}
+                            onClick={() => {
+                              setSelectedOrder(ord);
+                              setSection('orders');
+                            }}
+                            className="hover:bg-white/[0.03] cursor-pointer"
+                          >
                             <td className="py-3 px-4 font-mono text-[#E2C994]">
                               {ord.orderNumber}
                             </td>
                             <td className="py-3 px-4">{ord.customer.fullName}</td>
-                            <td className="py-3 px-4 text-[#C7C1B5]">{ord.orderStatus}</td>
+                            <td className="py-3 px-4 text-[#C7C1B5]">
+                              {normalizeOrderStatus(ord.orderStatus)}
+                            </td>
                             <td className="py-3 px-4 font-mono tabular-nums text-right">
                               {formatNaira(ord.total)}
                             </td>
@@ -1314,22 +1445,95 @@ export const AdminPage: React.FC = () => {
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h1 className="font-serif text-3xl font-semibold">Orders & Dispatch</h1>
+                  <h1 className="font-serif text-3xl font-semibold">Orders &amp; Dispatch</h1>
                   <p className="text-xs text-[#8E897F]">
-                    Manage WhatsApp and future Paystack orders, payment confirmations, and
-                    fulfillment stages.
+                    Central Supabase ledger for WhatsApp and Paystack orders, payment confirmation,
+                    fulfilment updates, and customer notifications.
                   </p>
                 </div>
+
+                <button
+                  type="button"
+                  disabled={adminOrdersLoading}
+                  onClick={() => refreshAdminOrders(getToken)}
+                  className="h-10 px-4 border border-[#C9A86A]/50 text-[#E2C994] hover:bg-[#C9A86A]/10 text-xs font-semibold inline-flex items-center gap-2 self-start sm:self-auto disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${adminOrdersLoading ? 'animate-spin' : ''}`} />
+                  <span>{adminOrdersLoading ? 'Syncing Orders...' : 'Sync Orders from Supabase'}</span>
+                </button>
+              </div>
+
+              {adminOrdersError && (
+                <div className="p-4 bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-amber-300">Live Supabase Order Sync Notice</p>
+                    <p className="mt-0.5">{adminOrdersError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => refreshAdminOrders(getToken)}
+                    className="h-8 px-3 border border-amber-400/50 text-amber-200 hover:bg-amber-400/10 shrink-0"
+                  >
+                    Retry Sync
+                  </button>
+                </div>
+              )}
+
+              {/* Search & Multi-Facet Filter Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                 <div className="relative">
                   <Search className="w-4 h-4 text-[#8E897F] absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    placeholder="Search reference, customer, state..."
+                    placeholder="Search ref, customer, phone, email..."
                     value={orderSearch}
                     onChange={(e) => setOrderSearch(e.target.value)}
-                    className="h-10 pl-9 pr-3 bg-[#131419] border border-white/12 text-xs focus:outline-none focus:border-[#C9A86A]"
+                    className="w-full h-10 pl-9 pr-3 bg-[#131419] border border-white/12 text-xs focus:outline-none focus:border-[#C9A86A]"
                   />
                 </div>
+
+                <select
+                  value={orderMethodFilter}
+                  onChange={(e) => setOrderMethodFilter(e.target.value as 'all' | 'whatsapp' | 'paystack')}
+                  aria-label="Filter by payment method"
+                  className="h-10 px-3 bg-[#131419] border border-white/12 text-xs focus:outline-none focus:border-[#C9A86A]"
+                >
+                  <option value="all">All Payment Methods ({orders.length})</option>
+                  <option value="whatsapp">
+                    WhatsApp Orders ({orders.filter((o) => o.paymentMethod === 'whatsapp').length})
+                  </option>
+                  <option value="paystack">
+                    Paystack Orders ({orders.filter((o) => o.paymentMethod === 'paystack').length})
+                  </option>
+                </select>
+
+                <select
+                  value={orderPaymentFilter}
+                  onChange={(e) => setOrderPaymentFilter(e.target.value as 'all' | PaymentStatus)}
+                  aria-label="Filter by payment status"
+                  className="h-10 px-3 bg-[#131419] border border-white/12 text-xs focus:outline-none focus:border-[#C9A86A]"
+                >
+                  <option value="all">All Payment Statuses</option>
+                  {PAYMENT_STATUSES.map((ps) => (
+                    <option key={ps} value={ps}>
+                      {ps}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={orderStatusFilter}
+                  onChange={(e) => setOrderStatusFilter(e.target.value as 'all' | CanonicalOrderStatus)}
+                  aria-label="Filter by fulfilment status"
+                  className="h-10 px-3 bg-[#131419] border border-white/12 text-xs focus:outline-none focus:border-[#C9A86A]"
+                >
+                  <option value="all">All Delivery Statuses</option>
+                  {ORDER_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="bg-[#131419] border border-white/10 overflow-x-auto">
@@ -1340,8 +1544,8 @@ export const AdminPage: React.FC = () => {
                       <th className="py-3.5 px-4 font-medium">Date</th>
                       <th className="py-3.5 px-4 font-medium">Customer</th>
                       <th className="py-3.5 px-4 font-medium">Destination</th>
-                      <th className="py-3.5 px-4 font-medium">Payment</th>
-                      <th className="py-3.5 px-4 font-medium">Order Status</th>
+                      <th className="py-3.5 px-4 font-medium">Method &amp; Payment</th>
+                      <th className="py-3.5 px-4 font-medium">Fulfilment Status</th>
                       <th className="py-3.5 px-4 font-medium text-right">Total</th>
                       <th className="py-3.5 px-4 font-medium text-right">Manage</th>
                     </tr>
@@ -1350,136 +1554,376 @@ export const AdminPage: React.FC = () => {
                     {filteredOrders.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="py-10 px-4 text-center text-[#8E897F]">
-                          No orders match &ldquo;{orderSearch}&rdquo;.
+                          No orders match your current search or filter criteria.
                         </td>
                       </tr>
                     ) : (
-                      filteredOrders.map((ord) => (
-                        <tr key={ord.id} className="hover:bg-white/[0.02]">
-                          <td className="py-3 px-4 font-mono text-[#E2C994]">
-                            {ord.orderNumber}
-                          </td>
-                          <td className="py-3 px-4 tabular-nums text-[#A6A197]">
-                            {formatShortDate(ord.createdAt)}
-                          </td>
-                          <td className="py-3 px-4">{ord.customer.fullName}</td>
-                          <td className="py-3 px-4 text-[#A6A197]">
-                            {ord.customer.city}, {ord.customer.state}
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="capitalize">{ord.paymentMethod}</span> ·{' '}
-                            <span className="text-[#C7C1B5]">{ord.paymentStatus}</span>
-                          </td>
-                          <td className="py-3 px-4">{ord.orderStatus}</td>
-                          <td className="py-3 px-4 font-mono tabular-nums text-right">
-                            {formatNaira(ord.total)}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedOrder(ord)}
-                              className="px-3 py-1.5 border border-white/15 hover:border-[#C9A86A] text-xs"
-                            >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))
+                      filteredOrders.map((ord) => {
+                        const canonical = normalizeOrderStatus(ord.orderStatus);
+                        const isSelected = selectedOrder?.id === ord.id;
+                        return (
+                          <tr
+                            key={ord.id}
+                            className={`hover:bg-white/[0.02] ${isSelected ? 'bg-[#C9A86A]/[0.06]' : ''}`}
+                          >
+                            <td className="py-3 px-4 font-mono text-[#E2C994] whitespace-nowrap">
+                              {ord.orderNumber}
+                            </td>
+                            <td className="py-3 px-4 tabular-nums text-[#A6A197] whitespace-nowrap">
+                              {formatShortDate(ord.createdAt)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="font-medium text-[#F2EFE9]">{ord.customer.fullName}</p>
+                              <p className="text-[11px] font-mono text-[#8E897F]">{ord.customer.phone}</p>
+                            </td>
+                            <td className="py-3 px-4 text-[#A6A197]">
+                              {ord.customer.city}, {ord.customer.state}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-1.5">
+                                {ord.paymentMethod === 'paystack' ? (
+                                  <CreditCard className="w-3.5 h-3.5 text-[#C9A86A] shrink-0" />
+                                ) : (
+                                  <MessageCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                )}
+                                <span className="capitalize font-medium text-[#F2EFE9]">
+                                  {ord.paymentMethod}
+                                </span>
+                              </div>
+                              <span
+                                className={`text-[11px] block mt-0.5 ${
+                                  ord.paymentStatus === 'Paid'
+                                    ? 'text-emerald-400'
+                                    : ord.paymentStatus === 'Failed'
+                                    ? 'text-red-400'
+                                    : 'text-[#BDB7AB]'
+                                }`}
+                              >
+                                {ord.paymentStatus}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span className="px-2 py-1 bg-[#0A0A0B] border border-white/12 text-[11px] text-[#E2C994]">
+                                {canonical}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 font-mono tabular-nums text-right whitespace-nowrap">
+                              {formatNaira(ord.total)}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedOrder(ord)}
+                                className="px-3 py-1.5 border border-white/15 hover:border-[#C9A86A] text-xs"
+                              >
+                                Inspect
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
               </div>
 
-              {selectedOrder && (
-                <div className="p-6 bg-[#14151B] border border-[#C9A86A]/40 space-y-5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-mono text-[#C9A86A]">
-                        {selectedOrder.orderNumber}
-                      </p>
-                      <h2 className="font-serif text-2xl font-medium">
-                        {selectedOrder.customer.fullName}
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedOrder(null)}
-                      className="text-xs text-[#9C978E] hover:text-white"
-                    >
-                      Close
-                    </button>
-                  </div>
+              {selectedOrder && (() => {
+                const trackingLink =
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/track-order?ref=${encodeURIComponent(selectedOrder.orderNumber)}`
+                    : `/track-order?ref=${encodeURIComponent(selectedOrder.orderNumber)}`;
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
-                    <div className="space-y-2">
-                      <p className="text-[#8E897F] uppercase tracking-wider">Items</p>
-                      {selectedOrder.items.map((it, idx) => {
-                        const prod = products.find((p) => p.id === it.productId);
-                        return (
-                          <div key={idx} className="flex justify-between py-1.5 border-b border-white/8">
-                            <span>
-                              {it.productName} ({formatVariantSize(it.size, prod?.category)} × {it.quantity})
-                            </span>
-                            <span className="font-mono tabular-nums">
-                              {formatNaira(it.unitPrice * it.quantity)}
-                            </span>
-                          </div>
-                        );
-                      })}
-                      <div className="flex justify-between pt-2 font-semibold text-[#E2C994]">
-                        <span>Total (incl. delivery)</span>
-                        <span className="font-mono tabular-nums">
-                          {formatNaira(selectedOrder.total)}
-                        </span>
+                const customerStatusMsg = buildCustomerStatusNotificationMessage({
+                  customerName: selectedOrder.customer.fullName,
+                  orderNumber: selectedOrder.orderNumber,
+                  orderStatus: selectedOrder.orderStatus,
+                  paymentStatus: selectedOrder.paymentStatus,
+                  trackingUrl: trackingLink,
+                });
+
+                const customerWhatsAppHref = buildCustomerStatusWhatsAppUrl({
+                  customerPhone: selectedOrder.customer.phone,
+                  customerName: selectedOrder.customer.fullName,
+                  orderNumber: selectedOrder.orderNumber,
+                  orderStatus: selectedOrder.orderStatus,
+                  paymentStatus: selectedOrder.paymentStatus,
+                  trackingUrl: trackingLink,
+                });
+
+                return (
+                  <div className="p-6 bg-[#14151B] border border-[#C9A86A]/40 space-y-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-white/10">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-mono text-[#C9A86A]">
+                            {selectedOrder.orderNumber}
+                          </span>
+                          <span className="px-2 py-0.5 text-[10px] uppercase tracking-wider bg-[#0A0A0B] border border-white/15 text-[#E2C994]">
+                            {selectedOrder.paymentMethod === 'paystack' ? 'Paystack Order' : 'WhatsApp Order'}
+                          </span>
+                        </div>
+                        <h2 className="font-serif text-2xl font-medium">
+                          {selectedOrder.customer.fullName}
+                        </h2>
+                        <p className="text-xs text-[#8E897F]">
+                          Placed {formatDateTime(selectedOrder.createdAt)} · Last updated{' '}
+                          {formatDateTime(selectedOrder.updatedAt || selectedOrder.createdAt)}
+                        </p>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrder(null)}
+                        className="px-3 py-1.5 border border-white/15 text-xs text-[#9C978E] hover:text-white"
+                      >
+                        Close Inspector
+                      </button>
                     </div>
 
-                    <div className="space-y-3">
-                      <div className="space-y-1.5">
-                        <label className="block text-[#8E897F]">Fulfillment Status</label>
-                        <select
-                          value={selectedOrder.orderStatus}
-                          onChange={(e) => {
-                            const nextStatus = e.target.value as OrderStatus;
-                            updateOrderStatus(selectedOrder.id, nextStatus);
-                            setSelectedOrder({ ...selectedOrder, orderStatus: nextStatus });
-                          }}
-                          className="w-full h-10 px-3 bg-[#0A0A0B] border border-white/15 text-xs"
-                        >
-                          {ORDER_STATUSES.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 text-xs">
+                      {/* Customer & Items Breakdown */}
+                      <div className="lg:col-span-6 space-y-5">
+                        <div className="p-4 bg-[#0A0A0B] border border-white/10 space-y-1.5">
+                          <p className="text-[11px] uppercase tracking-wider text-[#8E897F] mb-2">
+                            Customer &amp; Delivery Details
+                          </p>
+                          <p className="text-[#F2EFE9] font-medium">{selectedOrder.customer.fullName}</p>
+                          <p className="text-[#BDB7AB] font-mono">{selectedOrder.customer.phone}</p>
+                          <p className="text-[#BDB7AB]">{selectedOrder.customer.email}</p>
+                          <p className="text-[#BDB7AB]">
+                            {selectedOrder.customer.address}, {selectedOrder.customer.city},{' '}
+                            {selectedOrder.customer.state}
+                          </p>
+                          {selectedOrder.customer.notes && (
+                            <p className="text-amber-200/90 pt-1">
+                              Note: {selectedOrder.customer.notes}
+                            </p>
+                          )}
+                          {selectedOrder.paymentReference && (
+                            <p className="text-[11px] font-mono text-[#C9A86A] pt-1">
+                              Paystack Ref: {selectedOrder.paymentReference}
+                            </p>
+                          )}
+                          {selectedOrder.paystackGatewayResponse && (
+                            <p className="text-[11px] text-[#9C978E]">
+                              Gateway Response: {selectedOrder.paystackGatewayResponse}
+                            </p>
+                          )}
+                        </div>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-[#8E897F]">Payment Status</label>
-                        <select
-                          value={selectedOrder.paymentStatus}
-                          onChange={(e) => {
-                            const nextPay = e.target.value as PaymentStatus;
-                            updateOrderStatus(
-                              selectedOrder.id,
-                              selectedOrder.orderStatus,
-                              nextPay
+                        <div className="space-y-2">
+                          <p className="text-[#8E897F] uppercase tracking-wider">Ordered Items</p>
+                          {selectedOrder.items.map((it, idx) => {
+                            const prod = products.find((p) => p.id === it.productId);
+                            return (
+                              <div key={idx} className="flex justify-between py-2 border-b border-white/8">
+                                <span>
+                                  {it.productName} ({formatVariantSize(it.size, prod?.category)} × {it.quantity})
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  {formatNaira(it.unitPrice * it.quantity)}
+                                </span>
+                              </div>
                             );
-                            setSelectedOrder({ ...selectedOrder, paymentStatus: nextPay });
-                          }}
-                          className="w-full h-10 px-3 bg-[#0A0A0B] border border-white/15 text-xs"
+                          })}
+                          <div className="space-y-1 pt-2 text-[#A6A197]">
+                            <div className="flex justify-between">
+                              <span>Subtotal</span>
+                              <span className="font-mono">{formatNaira(selectedOrder.subtotal)}</span>
+                            </div>
+                            {selectedOrder.discountAmount > 0 && (
+                              <div className="flex justify-between text-emerald-400">
+                                <span>Discount ({selectedOrder.discountCode})</span>
+                                <span className="font-mono">-{formatNaira(selectedOrder.discountAmount)}</span>
+                              </div>
+                            )}
+                            <div className="flex justify-between">
+                              <span>Delivery Fee</span>
+                              <span className="font-mono">{formatNaira(selectedOrder.deliveryFee)}</span>
+                            </div>
+                            <div className="flex justify-between pt-2 border-t border-white/10 font-semibold text-[#E2C994] text-sm">
+                              <span>Total Payable</span>
+                              <span className="font-mono tabular-nums">
+                                {formatNaira(selectedOrder.total)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Right: Persistent Status Form + Customer Notification Tools */}
+                      <div className="lg:col-span-6 space-y-5">
+                        <form
+                          onSubmit={handleSaveOrderStatusUpdate}
+                          className="p-4 bg-[#0A0A0B] border border-white/10 space-y-3"
                         >
-                          {PAYMENT_STATUSES.map((ps) => (
-                            <option key={ps} value={ps}>
-                              {ps}
-                            </option>
-                          ))}
-                        </select>
+                          <p className="text-[11px] uppercase tracking-wider text-[#C9A86A] font-semibold">
+                            Update Order &amp; Payment Status
+                          </p>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1.5">
+                              <label className="block text-[#8E897F]">Fulfilment Status</label>
+                              <select
+                                value={draftOrderStatus}
+                                onChange={(e) =>
+                                  setDraftOrderStatus(e.target.value as CanonicalOrderStatus)
+                                }
+                                className="w-full h-10 px-3 bg-[#14151B] border border-white/15 text-xs focus:outline-none focus:border-[#C9A86A]"
+                              >
+                                {ORDER_STATUSES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="block text-[#8E897F]">Payment Status</label>
+                              <select
+                                value={draftPaymentStatus}
+                                onChange={(e) =>
+                                  setDraftPaymentStatus(e.target.value as PaymentStatus)
+                                }
+                                className="w-full h-10 px-3 bg-[#14151B] border border-white/15 text-xs focus:outline-none focus:border-[#C9A86A]"
+                              >
+                                {PAYMENT_STATUSES.map((ps) => (
+                                  <option key={ps} value={ps}>
+                                    {ps}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="block text-[#8E897F]">
+                              Dispatch / Audit Note (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="e.g. Payment confirmed on GTBank, handed to GIG Logistics waybill..."
+                              value={draftStatusNote}
+                              onChange={(e) => setDraftStatusNote(e.target.value)}
+                              className="w-full h-10 px-3 bg-[#14151B] border border-white/15 text-xs focus:outline-none focus:border-[#C9A86A]"
+                            />
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={savingOrderUpdate}
+                            className="w-full h-10 bg-[#C9A86A] hover:bg-[#E2C994] disabled:opacity-60 text-[#0A0A0B] font-semibold text-xs uppercase tracking-[0.12em] transition-colors"
+                          >
+                            {savingOrderUpdate ? 'Saving to Supabase...' : 'Save Status Update'}
+                          </button>
+
+                          {orderActionFeedback && (
+                            <p
+                              className={`text-xs p-2.5 border ${
+                                orderActionFeedback.ok
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-red-500/10 border-red-500/30 text-red-300'
+                              }`}
+                            >
+                              {orderActionFeedback.text}
+                            </p>
+                          )}
+                        </form>
+
+                        {/* Notify Customer Card */}
+                        <div className="p-4 bg-[#0A0A0B] border border-white/10 space-y-3">
+                          <p className="text-[11px] uppercase tracking-wider text-[#C9A86A] font-semibold">
+                            Notify Customer of Current Status
+                          </p>
+                          <pre className="p-3 bg-[#14151B] border border-white/10 text-[11px] text-[#D7D2C8] whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto">
+                            {customerStatusMsg}
+                          </pre>
+                          <div className="flex flex-wrap gap-2">
+                            <a
+                              href={customerWhatsAppHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="h-9 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs inline-flex items-center gap-1.5"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Notify via WhatsApp</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(customerStatusMsg).catch(() => {});
+                                pushToast(
+                                  'Notification Copied',
+                                  `Status message for ${selectedOrder.orderNumber} copied.`,
+                                  'gold'
+                                );
+                              }}
+                              className="h-9 px-3.5 border border-white/15 hover:border-[#C9A86A] text-xs inline-flex items-center gap-1.5"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy Message</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={sendingStatusEmail}
+                              onClick={handleSendStatusEmail}
+                              className="h-9 px-3.5 border border-[#C9A86A]/45 text-[#E2C994] hover:bg-[#C9A86A]/10 disabled:opacity-60 text-xs inline-flex items-center gap-1.5"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>{sendingStatusEmail ? 'Sending Email...' : 'Send Email Update'}</span>
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </div>
+
+                    {/* Order Status Audit History */}
+                    <div className="pt-4 border-t border-white/10 space-y-3 text-xs">
+                      <p className="text-[11px] uppercase tracking-wider text-[#8E897F] flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-[#C9A86A]" />
+                        <span>Order Status Audit History</span>
+                      </p>
+                      {!selectedOrder.statusHistory || selectedOrder.statusHistory.length === 0 ? (
+                        <p className="text-[#8E897F]">
+                          No status changes recorded yet for this order. Save a status update above to create an audit entry.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-white/8 border border-white/10 bg-[#0A0A0B]">
+                          {selectedOrder.statusHistory.map((h) => (
+                            <div
+                              key={h.id}
+                              className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                            >
+                              <div className="space-y-0.5">
+                                <p className="text-[#F2EFE9] font-medium">
+                                  {h.previousStatus ? `${h.previousStatus} → ` : ''}
+                                  <span className="text-[#E2C994]">{h.newStatus}</span>
+                                  {h.newPaymentStatus ? (
+                                    <span className="text-[#9C978E] font-normal">
+                                      {' '}
+                                      · Payment: {h.newPaymentStatus}
+                                    </span>
+                                  ) : null}
+                                </p>
+                                {h.note && <p className="text-[#A6A197]">{h.note}</p>}
+                                {h.changedByEmail && (
+                                  <p className="text-[11px] text-[#7D786F]">
+                                    Updated by: {h.changedByEmail}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="font-mono text-[11px] text-[#8E897F] shrink-0">
+                                {formatDateTime(h.createdAt)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

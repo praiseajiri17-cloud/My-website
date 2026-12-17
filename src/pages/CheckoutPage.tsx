@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Copy,
@@ -8,6 +9,7 @@ import {
   ExternalLink,
   Lock,
   MessageCircle,
+  RefreshCw,
   ShieldCheck,
   Tag,
 } from 'lucide-react';
@@ -18,6 +20,13 @@ import { createClerkSupabaseClient } from '../lib/supabaseClient';
 import { CustomerDetails, Order } from '../types/store';
 import { formatNaira, formatVariantSize } from '../utils/format';
 import { LuxuryImage } from '../components/LuxuryImage';
+
+function createIdempotencyToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `wa-${crypto.randomUUID()}`;
+  }
+  return `wa-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export const CheckoutPage: React.FC = () => {
   const {
@@ -31,6 +40,7 @@ export const CheckoutPage: React.FC = () => {
     applyCouponCode,
     removeCoupon,
     createWhatsAppOrder,
+    clearCart,
     settings,
     pushToast,
   } = useStore();
@@ -58,10 +68,26 @@ export const CheckoutPage: React.FC = () => {
     whatsappUrl: string;
     messageText: string;
   } | null>(null);
+  const [whatsappSubmitting, setWhatsappSubmitting] = useState(false);
+  const [whatsappError, setWhatsappError] = useState<string | null>(null);
+  const whatsappIdempotencyRef = useRef<string>(createIdempotencyToken());
+  const cartFingerprint = cart.map((c) => `${c.productId}:${c.size}:${c.quantity}`).join('|');
+
+  useEffect(() => {
+    whatsappIdempotencyRef.current = createIdempotencyToken();
+    setWhatsappError(null);
+  }, [cartFingerprint]);
+
   const [paystackNotice, setPaystackNotice] = useState<string | null>(null);
   const [paystackLoading, setPaystackLoading] = useState(false);
   const [verifyingPayment, setVerifyingPayment] = useState(false);
   const [verifiedPaymentResult, setVerifiedPaymentResult] = useState<any>(null);
+  const [paystackFailedResult, setPaystackFailedResult] = useState<{
+    reference: string;
+    orderNumber?: string;
+    paymentStatus?: string;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (paymentRef) {
@@ -71,6 +97,7 @@ export const CheckoutPage: React.FC = () => {
 
   async function verifyPaystackPayment(ref: string) {
     setVerifyingPayment(true);
+    setPaystackFailedResult(null);
     try {
       const token = await getToken();
       const supabaseClient = createClerkSupabaseClient(async () => token);
@@ -78,12 +105,28 @@ export const CheckoutPage: React.FC = () => {
         body: { reference: ref },
       });
       if (error || !data || !data.success) {
-        throw new Error(data?.message || error?.message || 'Payment verification failed');
+        const failureMsg =
+          data?.message || error?.message || 'Payment verification was not completed at Paystack.';
+        setPaystackFailedResult({
+          reference: ref,
+          orderNumber: data?.orderNumber,
+          paymentStatus: data?.paymentStatus || 'Failed',
+          message: failureMsg,
+        });
+        setPaystackNotice(failureMsg);
+        return;
       }
       setVerifiedPaymentResult(data);
+      clearCart();
       pushToast('Payment Verified', `Order ${data.orderNumber} successfully paid!`, 'gold');
     } catch (err: any) {
-      setPaystackNotice(err.message || 'Payment verification error');
+      const failureMsg = err.message || 'Payment verification error';
+      setPaystackFailedResult({
+        reference: ref,
+        paymentStatus: 'Pending Verification',
+        message: failureMsg,
+      });
+      setPaystackNotice(failureMsg);
     } finally {
       setVerifyingPayment(false);
     }
@@ -112,24 +155,70 @@ export const CheckoutPage: React.FC = () => {
     return true;
   };
 
-  const handleWhatsAppSubmit = (e: React.FormEvent) => {
+  const handleWhatsAppSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (whatsappSubmitting) return;
     if (!validateCustomerForm()) return;
-    const result = createWhatsAppOrder(customer);
-    setCompletedWhatsAppOrder(result);
-    pushToast('WhatsApp Order Prepared', `Reference ${result.order.orderNumber}`, 'gold');
+
+    setWhatsappSubmitting(true);
+    setWhatsappError(null);
+
+    const result = await createWhatsAppOrder(customer, {
+      idempotencyKey: whatsappIdempotencyRef.current,
+      getToken,
+    });
+
+    setWhatsappSubmitting(false);
+
+    if (!result.ok || !result.order || !result.whatsappUrl || !result.messageText) {
+      setWhatsappError(
+        result.error || 'We could not save your order yet. Your bag is intact — please retry.'
+      );
+      return;
+    }
+
+    setCompletedWhatsAppOrder({
+      order: result.order,
+      whatsappUrl: result.whatsappUrl,
+      messageText: result.messageText,
+    });
+
+    if (result.duplicatePrevented) {
+      pushToast('Existing Order Retrieved', `Reference ${result.order.orderNumber}`, 'gold');
+    } else {
+      pushToast('Order Saved', `Reference ${result.order.orderNumber} ready for WhatsApp`, 'gold');
+    }
+
+    // Redirect customer to WhatsApp only after Supabase persistence succeeded
+    const popup = window.open(result.whatsappUrl, '_blank', 'noopener,noreferrer');
+    if (!popup) {
+      // Pop-up blocked on mobile browsers — user still has the prominent button below on the confirmation screen
+      pushToast('Ready for WhatsApp', 'Tap "Open WhatsApp Order Chat" below to send.', 'gold');
+    }
   };
 
   const handlePaystackAttempt = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paystackLoading) return;
     if (!validateCustomerForm()) return;
     setPaystackLoading(true);
     setPaystackNotice(null);
+    setPaystackFailedResult(null);
     try {
       const token = await getToken();
+      if (!token) {
+        throw new Error(
+          'Please sign in to proceed with online Paystack payment verification, or use WhatsApp Ordering below.'
+        );
+      }
       const supabaseClient = createClerkSupabaseClient(async () => token);
       const { data, error } = await supabaseClient.functions.invoke('initialize-payment', {
-        body: { items: cart, customer },
+        body: {
+          items: cart,
+          customer,
+          couponCode: appliedCouponCode,
+          callbackUrl: `${window.location.origin}/checkout`,
+        },
       });
 
       if (error || !data || !data.status) {
@@ -175,7 +264,7 @@ export const CheckoutPage: React.FC = () => {
                 Order Number: {verifiedPaymentResult.orderNumber}
               </p>
               <h1 className="font-serif text-3xl font-semibold">
-                Payment Successful & Confirmed
+                Payment Successful &amp; Confirmed
               </h1>
             </div>
           </div>
@@ -191,7 +280,7 @@ export const CheckoutPage: React.FC = () => {
             </div>
             <div className="flex justify-between">
               <span className="text-[#9C978E]">Payment Status:</span>
-              <span className="text-emerald-400 font-medium">Paid & Processing</span>
+              <span className="text-emerald-400 font-medium">Paid · Payment Received</span>
             </div>
           </div>
 
@@ -205,6 +294,61 @@ export const CheckoutPage: React.FC = () => {
             <Link to="/shop" className="text-[#9C978E] hover:text-[#F5F2EC]">
               Return to Shop
             </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (paystackFailedResult) {
+    return (
+      <div className="bg-[#0A0A0B] text-[#F5F2EC] min-h-screen py-14 px-4 sm:px-6">
+        <div className="max-w-2xl mx-auto bg-[#131316] border border-red-500/40 p-6 sm:p-10 space-y-6">
+          <div className="flex items-center gap-3">
+            <AlertCircle className="w-8 h-8 text-red-400 shrink-0" />
+            <div>
+              <p className="text-xs uppercase tracking-[0.18em] text-red-300 font-mono">
+                {paystackFailedResult.orderNumber
+                  ? `Order ${paystackFailedResult.orderNumber} · ${paystackFailedResult.paymentStatus}`
+                  : `Payment ${paystackFailedResult.paymentStatus || 'Unconfirmed'}`}
+              </p>
+              <h1 className="font-serif text-3xl font-semibold">
+                Online Payment Was Not Completed
+              </h1>
+            </div>
+          </div>
+
+          <p className="text-sm text-[#BDB7AB] leading-relaxed">
+            {paystackFailedResult.message}. Your order has not been marked as paid. You can re-verify the transaction, try checking out again, or complete your order directly via WhatsApp concierge.
+          </p>
+
+          <div className="p-4 bg-[#0A0A0B] border border-white/10 space-y-2 text-xs">
+            <div className="flex justify-between gap-4">
+              <span className="text-[#9C978E]">Paystack Reference:</span>
+              <span className="font-mono text-[#E2C994] break-all">{paystackFailedResult.reference}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#9C978E]">Recorded Status:</span>
+              <span className="text-amber-300 font-medium">{paystackFailedResult.paymentStatus || 'Failed'}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => verifyPaystackPayment(paystackFailedResult.reference)}
+              className="h-11 px-5 bg-[#C9A86A] hover:bg-[#E2C994] text-[#0A0A0B] text-xs font-semibold inline-flex items-center gap-2"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Re-check Verification</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaystackFailedResult(null)}
+              className="h-11 px-5 border border-white/20 hover:border-[#C9A86A] text-xs font-medium"
+            >
+              Return to Checkout
+            </button>
           </div>
         </div>
       </div>
@@ -504,16 +648,39 @@ export const CheckoutPage: React.FC = () => {
               {paymentMethod === 'whatsapp' ? (
                 <form onSubmit={handleWhatsAppSubmit} className="space-y-4 pt-2">
                   <div className="p-4 bg-[#0A0A0B] border border-white/10 text-xs text-[#BDB7AB] leading-relaxed">
-                    Clicking below will generate a pre-filled WhatsApp order message containing
-                    your selected pairs, EU sizes, quantities, delivery fee, and shipping
-                    address, and assign an order tracking reference.
+                    Clicking below saves your order directly into our order desk, assigns a live
+                    tracking reference, and launches a pre-filled WhatsApp chat containing your
+                    selected items, sizes, delivery fee, and shipping destination.
                   </div>
+
+                  {whatsappError && (
+                    <div className="p-4 bg-red-500/10 border border-red-500/35 text-xs text-red-200 space-y-2">
+                      <div className="flex items-center gap-2 font-semibold text-red-300">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>Order Could Not Be Saved</span>
+                      </div>
+                      <p>{whatsappError}</p>
+                      <button
+                        type="submit"
+                        disabled={whatsappSubmitting}
+                        className="underline font-semibold text-[#E2C994]"
+                      >
+                        Retry Saving &amp; Opening WhatsApp
+                      </button>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
-                    className="w-full h-12 bg-[#C9A86A] hover:bg-[#E2C994] text-[#0A0A0B] text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-colors"
+                    disabled={whatsappSubmitting}
+                    className="w-full h-12 bg-[#C9A86A] hover:bg-[#E2C994] disabled:opacity-60 disabled:cursor-wait text-[#0A0A0B] text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <MessageCircle className="w-4 h-4" />
-                    <span>Review & Send Order on WhatsApp ({formatNaira(cartTotal)})</span>
+                    <span>
+                      {whatsappSubmitting
+                        ? 'Saving Order & Preparing WhatsApp...'
+                        : `Save Order & Continue to WhatsApp (${formatNaira(cartTotal)})`}
+                    </span>
                   </button>
                 </form>
               ) : (

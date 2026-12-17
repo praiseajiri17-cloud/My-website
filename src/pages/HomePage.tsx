@@ -229,13 +229,13 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* B. CURATED COLLECTIONS (Alternating 2-Column Split on Mobile, 3-Column Obsidian Grid on Desktop) */}
+      {/* B. CURATED COLLECTIONS */}
       <section className="py-16 lg:py-24 border-b border-white/8">
         <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-16 space-y-10">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div className="space-y-2">
               <p className="text-xs uppercase tracking-[0.2em] text-[#C9A86A]">
-                Curated Architecture · {categories.length} Divisions
+                Curated Architecture
               </p>
               <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-[#F5F2EC]">
                 Explore the Collections
@@ -250,10 +250,9 @@ export const HomePage: React.FC = () => {
             </Link>
           </div>
 
-          {/* Mobile Strict Alternating 2-Column Editorial Split Layout */}
+          {/* Mobile Responsive Split Collection Cards */}
           <div className="space-y-4 md:hidden">
             {categories.map((cat, idx) => {
-              const count = activeProducts.filter((p) => p.category === cat.name).length;
               const isOddRow = idx % 2 === 1;
               const targetHref =
                 cat.name === 'Watches'
@@ -261,10 +260,6 @@ export const HomePage: React.FC = () => {
                   : cat.name === 'Smartwatches'
                   ? '/smartwatches'
                   : `/shop?category=${encodeURIComponent(cat.name)}`;
-              const isPieceCategory =
-                cat.name === 'Watches' ||
-                cat.name === 'Smartwatches' ||
-                cat.name === 'Other Accessories';
 
               return (
                 <motion.div
@@ -276,29 +271,22 @@ export const HomePage: React.FC = () => {
                 >
                   <Link
                     to={targetHref}
-                    className="grid grid-cols-2 items-stretch bg-[#131316] border border-white/10 active:border-[#C9A86A] overflow-hidden"
+                    className="grid grid-cols-12 items-stretch bg-[#131316] border border-white/10 active:border-[#C9A86A] overflow-hidden"
                   >
                     <div
-                      className={`p-3.5 flex flex-col justify-between gap-2 min-w-0 ${
+                      className={`col-span-7 p-4 flex flex-col justify-between gap-2.5 min-w-0 ${
                         isOddRow ? 'order-2' : 'order-1'
                       }`}
                     >
-                      <div className="space-y-1">
-                        <p className="text-[10px] font-mono tabular-nums text-[#C9A86A]">
-                          {String(idx + 1).padStart(2, '0')} · {count}{' '}
-                          {isPieceCategory
-                            ? count === 1
-                              ? 'Piece'
-                              : 'Pieces'
-                            : count === 1
-                            ? 'Pair'
-                            : 'Pairs'}
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-[10px] uppercase tracking-[0.14em] text-[#C9A86A] truncate">
+                          {cat.headline}
                         </p>
-                        <h3 className="font-serif text-lg font-medium text-[#F5F2EC] leading-snug">
+                        <h3 className="font-serif text-lg font-medium text-[#F5F2EC] leading-snug break-words">
                           {cat.name}
                         </h3>
-                        <p className="text-[11px] text-[#9C978E] line-clamp-2 leading-relaxed">
-                          {cat.headline}
+                        <p className="text-xs text-[#9C978E] line-clamp-2 leading-relaxed">
+                          {cat.description}
                         </p>
                       </div>
                       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E2C994]">
@@ -308,12 +296,11 @@ export const HomePage: React.FC = () => {
                     </div>
 
                     <div
-                      className={`aspect-[4/3] min-h-[132px] bg-[#0A0A0B] overflow-hidden relative ${
-                        isOddRow ? 'order-1' : 'order-2'
+                      className={`col-span-5 min-h-[136px] bg-[#0A0A0B] p-2 flex items-center justify-center overflow-hidden ${
+                        isOddRow ? 'order-1 border-r border-white/8' : 'order-2 border-l border-white/8'
                       }`}
                     >
-                      <LuxuryImage src={cat.image} alt={cat.name} />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+                      <LuxuryImage src={cat.image} alt={cat.name} fit="contain" />
                     </div>
                   </Link>
                 </motion.div>
@@ -324,17 +311,12 @@ export const HomePage: React.FC = () => {
           {/* Desktop & Tablet Refined 3-Column Grid */}
           <div className="hidden md:grid md:grid-cols-3 gap-5 lg:gap-7">
             {categories.map((cat, idx) => {
-              const count = activeProducts.filter((p) => p.category === cat.name).length;
               const targetHref =
                 cat.name === 'Watches'
                   ? '/watches'
                   : cat.name === 'Smartwatches'
                   ? '/smartwatches'
                   : `/shop?category=${encodeURIComponent(cat.name)}`;
-              const isPieceCategory =
-                cat.name === 'Watches' ||
-                cat.name === 'Smartwatches' ||
-                cat.name === 'Other Accessories';
               return (
                 <motion.div
                   key={cat.slug}
@@ -347,31 +329,24 @@ export const HomePage: React.FC = () => {
                     to={targetHref}
                     className="group relative flex flex-col h-full bg-[#131316] border border-white/8 hover:border-[#C9A86A]/45 transition-all duration-200 overflow-hidden"
                   >
-                    <div className="aspect-[4/3] w-full bg-[#0A0A0B] overflow-hidden relative">
+                    <div className="aspect-[4/3] w-full bg-[#0A0A0B] p-3 border-b border-white/8 overflow-hidden relative">
                       <LuxuryImage
                         src={cat.image}
                         alt={cat.name}
-                        className="group-hover:scale-105 transition-transform duration-500"
+                        fit="contain"
+                        className="group-hover:scale-[1.03] transition-transform duration-500"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#131316] via-transparent to-transparent opacity-80" />
                     </div>
                     <div className="p-5 flex-1 flex flex-col justify-between gap-3">
-                      <div>
-                        <p className="text-[11px] font-mono tabular-nums text-[#C9A86A]">
-                          {String(idx + 1).padStart(2, '0')} · {count}{' '}
-                          {isPieceCategory
-                            ? count === 1
-                              ? 'Piece'
-                              : 'Pieces'
-                            : count === 1
-                            ? 'Pair'
-                            : 'Pairs'}
+                      <div className="min-w-0">
+                        <p className="text-[11px] uppercase tracking-[0.14em] text-[#C9A86A]">
+                          {cat.headline}
                         </p>
-                        <h3 className="mt-1 font-serif text-xl font-medium text-[#F5F2EC] group-hover:text-[#E2C994] transition-colors">
+                        <h3 className="mt-1 font-serif text-xl font-medium text-[#F5F2EC] group-hover:text-[#E2C994] transition-colors leading-snug">
                           {cat.name}
                         </h3>
                         <p className="mt-1.5 text-xs text-[#9C978E] leading-relaxed line-clamp-2">
-                          {cat.headline} — {cat.description}
+                          {cat.description}
                         </p>
                       </div>
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E2C994] group-hover:translate-x-1 transition-transform">

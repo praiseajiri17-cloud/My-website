@@ -267,66 +267,68 @@ export const ProductModal: React.FC = () => {
 
         {/* Main 2-Column PDP Layout */}
         <div className="grid grid-cols-1 lg:grid-cols-12">
-          {/* Left Column: Multi-Angle Gallery + Video Support */}
-          <div className="lg:col-span-7 p-5 sm:p-8 border-b lg:border-b-0 lg:border-r border-white/10 space-y-4">
-            <div className="relative aspect-[4/3] w-full bg-[#0A0A0B] border border-white/10 overflow-hidden">
+          {/* Left Column: Full-Frame Multi-Angle Gallery + Video Support */}
+          <div className="lg:col-span-7 p-4 sm:p-8 border-b lg:border-b-0 lg:border-r border-white/10 space-y-3">
+            <div className="relative h-[260px] sm:h-[360px] lg:h-[430px] w-full bg-[#0A0A0B] border border-white/10 p-3 sm:p-6 flex items-center justify-center overflow-hidden">
               {showVideo && product.videoUrl ? (
                 <video
                   src={product.videoUrl}
                   controls
                   autoPlay
                   playsInline
-                  className="w-full h-full object-cover bg-black"
+                  className="w-full h-full object-contain bg-black"
                 />
               ) : (
                 <LuxuryImage
                   src={activeMedia?.url ?? ''}
                   alt={`${product.name} — ${activeMedia?.angleLabel ?? 'View'}`}
-                  objectPosition={activeMedia?.objectPosition}
-                  scale={activeMedia?.scale}
+                  fit="contain"
                   label={product.name}
                 />
               )}
-
-              {/* Angle Label Overlay */}
-              {!showVideo && activeMedia?.angleLabel && (
-                <span className="absolute bottom-3 left-3 text-[11px] uppercase tracking-[0.14em] bg-[#0A0A0B]/85 text-[#E7E3DA] px-3 py-1 border border-white/12">
-                  {activeMedia.angleLabel}
-                </span>
-              )}
-
-              {/* Prev / Next Angle Controls */}
-              {!showVideo && product.images.length > 1 && (
-                <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedMediaIndex((prev) =>
-                        prev === 0 ? product.images.length - 1 : prev - 1
-                      )
-                    }
-                    className="w-9 h-9 bg-[#0A0A0B]/85 border border-white/15 text-[#F5F2EC] hover:border-[#C9A86A] flex items-center justify-center"
-                    aria-label="Previous angle"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedMediaIndex((prev) => (prev + 1) % product.images.length)
-                    }
-                    className="w-9 h-9 bg-[#0A0A0B]/85 border border-white/15 text-[#F5F2EC] hover:border-[#C9A86A] flex items-center justify-center"
-                    aria-label="Next angle"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
             </div>
+
+            {/* Dedicated Angle Label & Prev / Next Navigation Bar (Never overlaps product image) */}
+            {!showVideo && (activeMedia?.angleLabel || product.images.length > 1) && (
+              <div className="flex items-center justify-between gap-3 px-1">
+                <span className="text-[11px] uppercase tracking-[0.14em] text-[#9C978E]">
+                  {activeMedia?.angleLabel || 'Studio View'}
+                  {product.images.length > 1
+                    ? ` · ${selectedMediaIndex + 1} / ${product.images.length}`
+                    : ''}
+                </span>
+                {product.images.length > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedMediaIndex((prev) =>
+                          prev === 0 ? product.images.length - 1 : prev - 1
+                        )
+                      }
+                      className="w-8 h-8 bg-[#16161B] border border-white/15 text-[#F5F2EC] hover:border-[#C9A86A] flex items-center justify-center"
+                      aria-label="Previous angle"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedMediaIndex((prev) => (prev + 1) % product.images.length)
+                      }
+                      className="w-8 h-8 bg-[#16161B] border border-white/15 text-[#F5F2EC] hover:border-[#C9A86A] flex items-center justify-center"
+                      aria-label="Next angle"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Thumbnail Strip + Video Toggle */}
             {(product.images.length > 1 || Boolean(product.videoUrl)) && (
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 {product.images.map((media, idx) => (
                   <button
                     key={media.id}
@@ -335,7 +337,7 @@ export const ProductModal: React.FC = () => {
                       setShowVideo(false);
                       setSelectedMediaIndex(idx);
                     }}
-                    className={`relative w-20 h-16 overflow-hidden border transition-all ${
+                    className={`relative w-20 h-16 p-1 bg-[#0A0A0B] overflow-hidden border transition-all ${
                       !showVideo && selectedMediaIndex === idx
                         ? 'border-[#C9A86A] ring-1 ring-[#C9A86A]'
                         : 'border-white/12 opacity-70 hover:opacity-100'
@@ -345,8 +347,7 @@ export const ProductModal: React.FC = () => {
                     <LuxuryImage
                       src={media.url}
                       alt={media.angleLabel}
-                      objectPosition={media.objectPosition}
-                      scale={media.scale}
+                      fit="contain"
                     />
                   </button>
                 ))}
@@ -408,30 +409,16 @@ export const ProductModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Stock Availability Text Indicator (Only shown when stock or sizes are configured) */}
+              {/* Functional Stock Availability Status (No promotional stock counts) */}
               {(hasSizes || hasStandaloneStock) && (
                 <div className="flex items-center gap-2 text-xs py-2.5 px-3 bg-[#17171B] border border-white/8">
-                  {currentStock > 3 ? (
+                  {currentStock > 0 ? (
                     <>
                       <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       <span className="text-[#E7E3DA]">
-                        In Stock —{' '}
-                        <strong className="tabular-nums">
-                          {currentStock} {isHorology ? 'pieces' : 'available'}
-                        </strong>
+                        In Stock — Ready for dispatch
                         {hasSizes && selectedSize !== null
-                          ? ` ready in ${formatVariantSize(selectedSize, product.category)}`
-                          : ' ready for dispatch'}
-                      </span>
-                    </>
-                  ) : currentStock > 0 ? (
-                    <>
-                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="text-amber-200">
-                        Limited Availability — Only{' '}
-                        <strong className="tabular-nums">{currentStock}</strong> left
-                        {hasSizes && selectedSize !== null
-                          ? ` in ${formatVariantSize(selectedSize, product.category)}`
+                          ? ` (${formatVariantSize(selectedSize, product.category)})`
                           : ''}
                       </span>
                     </>
@@ -440,7 +427,7 @@ export const ProductModal: React.FC = () => {
                       <X className="w-3.5 h-3.5 text-red-400 shrink-0" />
                       <span className="text-red-300">
                         {hasSizes && totalStock > 0
-                          ? `${selectedSize !== null ? formatVariantSize(selectedSize, product.category) : 'Size'} Out of Stock — Select another available size`
+                          ? `${selectedSize !== null ? formatVariantSize(selectedSize, product.category) : 'Selected size'} Out of Stock — Select another available size`
                           : 'Currently Sold Out'}
                       </span>
                     </>

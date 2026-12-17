@@ -111,17 +111,58 @@ serve(async (req) => {
     });
 
     const paystackData = await paystackRes.json();
-    if (!paystackData.status || paystackData.data.status !== 'success') {
+    const txData = paystackData.data;
+    const nowIso = new Date().toISOString();
+
+    if (!paystackData.status || !txData || txData.status !== 'success') {
+      const gatewayStatus = String(txData?.status ?? 'failed').toLowerCase();
+      const resolvedPaymentStatus = gatewayStatus === 'abandoned' ? 'Abandoned' : 'Failed';
+      const gatewayMsg =
+        txData?.gateway_response || paystackData.message || 'Transaction was not completed at Paystack gateway';
+
+      if (order.payment_status !== resolvedPaymentStatus) {
+        let failUpdate = await supabase
+          .from('orders')
+          .update({
+            payment_status: resolvedPaymentStatus,
+            paystack_gateway_response: gatewayMsg,
+            updated_at: nowIso,
+          })
+          .eq('id', order.id);
+
+        if (failUpdate.error && failUpdate.error.code === '42703') {
+          await supabase
+            .from('orders')
+            .update({
+              payment_status: resolvedPaymentStatus,
+              paystack_gateway_response: gatewayMsg,
+            })
+            .eq('id', order.id);
+        }
+
+        await supabase.from('order_status_history').insert({
+          order_id: order.id,
+          previous_status: order.order_status,
+          new_status: order.order_status,
+          previous_payment_status: order.payment_status,
+          new_payment_status: resolvedPaymentStatus,
+          note: `Paystack transaction ${resolvedPaymentStatus.toLowerCase()}: ${gatewayMsg}`,
+          changed_by_clerk_id: verifiedUser.userId,
+          created_at: nowIso,
+        });
+      }
+
       return new Response(
         JSON.stringify({
           success: false,
-          message: paystackData.data?.gateway_response || 'Transaction verification failed at Paystack gateway',
+          paymentStatus: resolvedPaymentStatus,
+          orderNumber: order.order_number,
+          message: gatewayMsg,
         }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    const txData = paystackData.data;
     const expectedAmountKobo = Math.round(order.total * 100);
 
     if (txData.amount !== expectedAmountKobo || txData.currency !== 'NGN' || txData.reference !== reference) {
@@ -131,21 +172,44 @@ serve(async (req) => {
       );
     }
 
-    const { error: updateErr } = await supabase
+    let updateRes = await supabase
       .from('orders')
       .update({
         payment_status: 'Paid',
-        order_status: 'Processing',
+        order_status: 'Payment Received',
         paystack_gateway_response: txData.gateway_response || 'Success',
+        updated_at: nowIso,
       })
       .eq('id', order.id);
 
-    if (updateErr) {
+    if (updateRes.error && updateRes.error.code === '42703') {
+      updateRes = await supabase
+        .from('orders')
+        .update({
+          payment_status: 'Paid',
+          order_status: 'Payment Received',
+          paystack_gateway_response: txData.gateway_response || 'Success',
+        })
+        .eq('id', order.id);
+    }
+
+    if (updateRes.error) {
       return new Response(JSON.stringify({ error: 'Database error updating order payment status' }), {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+
+    await supabase.from('order_status_history').insert({
+      order_id: order.id,
+      previous_status: order.order_status,
+      new_status: 'Payment Received',
+      previous_payment_status: order.payment_status,
+      new_payment_status: 'Paid',
+      note: 'Paystack transaction verified successfully',
+      changed_by_clerk_id: verifiedUser.userId,
+      created_at: nowIso,
+    });
 
     return new Response(
       JSON.stringify({
@@ -154,6 +218,8 @@ serve(async (req) => {
         amount: txData.amount / 100,
         currency: txData.currency,
         orderNumber: order.order_number,
+        orderStatus: 'Payment Received',
+        paymentStatus: 'Paid',
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

@@ -118,9 +118,7 @@ export const SmartwatchesPage: React.FC = () => {
             </span>
             <span className="inline-flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[#C9A86A]" />
-              <span>
-                {smartwatches.length} {smartwatches.length === 1 ? 'Piece' : 'Pieces'} Ready
-              </span>
+              <span>Tested Collector Kits</span>
             </span>
           </div>
         </div>

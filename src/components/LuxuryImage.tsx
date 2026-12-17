@@ -7,6 +7,7 @@ interface LuxuryImageProps {
   className?: string;
   objectPosition?: string;
   scale?: number;
+  fit?: 'cover' | 'contain';
   label?: string;
 }
 
@@ -16,6 +17,7 @@ export const LuxuryImage: React.FC<LuxuryImageProps> = ({
   className = '',
   objectPosition = '50% 50%',
   scale = 1,
+  fit = 'cover',
   label,
 }) => {
   const [failed, setFailed] = useState(false);
@@ -39,6 +41,8 @@ export const LuxuryImage: React.FC<LuxuryImageProps> = ({
     );
   }
 
+  const fitClass = fit === 'contain' ? 'object-contain' : 'object-cover';
+
   return (
     <img
       src={src}
@@ -47,9 +51,9 @@ export const LuxuryImage: React.FC<LuxuryImageProps> = ({
       onError={() => setFailed(true)}
       style={{
         objectPosition,
-        transform: scale !== 1 ? `scale(${scale})` : undefined,
+        transform: fit === 'contain' ? undefined : scale !== 1 ? `scale(${scale})` : undefined,
       }}
-      className={`w-full h-full object-cover transition-transform duration-500 ease-out ${className}`}
+      className={`w-full h-full ${fitClass} transition-transform duration-500 ease-out ${className}`}
     />
   );
 };

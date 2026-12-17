@@ -63,6 +63,7 @@ serve(async (req) => {
     if (event.event === 'charge.success') {
       const txData = event.data;
       const reference = txData.reference;
+      const nowIso = new Date().toISOString();
 
       const paystackRes = await fetch(`https://api.paystack.co/transaction/verify/${reference}`, {
         headers: { Authorization: `Bearer ${paystackSecretKey}` },
@@ -98,19 +99,83 @@ serve(async (req) => {
 
         const expectedAmountKobo = Math.round(order.total * 100);
         if (verifiedTx.amount === expectedAmountKobo && verifiedTx.currency === 'NGN') {
-          const { error: updateErr } = await supabase
+          let updateRes = await supabase
             .from('orders')
             .update({
               payment_status: 'Paid',
-              order_status: 'Processing',
+              order_status: 'Payment Received',
               paystack_gateway_response: verifiedTx.gateway_response || 'Webhook Verified Success',
+              updated_at: nowIso,
             })
             .eq('id', order.id);
 
-          if (updateErr) {
+          if (updateRes.error && updateRes.error.code === '42703') {
+            updateRes = await supabase
+              .from('orders')
+              .update({
+                payment_status: 'Paid',
+                order_status: 'Payment Received',
+                paystack_gateway_response: verifiedTx.gateway_response || 'Webhook Verified Success',
+              })
+              .eq('id', order.id);
+          }
+
+          if (updateRes.error) {
             // Do not record event so Paystack can retry on database error
             return new Response('Database update error, retry expected', { status: 500 });
           }
+
+          await supabase.from('order_status_history').insert({
+            order_id: order.id,
+            previous_status: order.order_status,
+            new_status: 'Payment Received',
+            previous_payment_status: order.payment_status,
+            new_payment_status: 'Paid',
+            note: 'Paystack webhook confirmed payment',
+            created_at: nowIso,
+          });
+        }
+      }
+    } else if (event.event === 'charge.failed') {
+      const reference = event.data?.reference;
+      const nowIso = new Date().toISOString();
+      if (reference) {
+        const { data: order } = await supabase
+          .from('orders')
+          .select('*')
+          .eq('payment_reference', reference)
+          .maybeSingle();
+
+        if (order && order.payment_status !== 'Paid') {
+          const gatewayMsg = event.data?.gateway_response || 'Paystack charge failed';
+          let failRes = await supabase
+            .from('orders')
+            .update({
+              payment_status: 'Failed',
+              paystack_gateway_response: gatewayMsg,
+              updated_at: nowIso,
+            })
+            .eq('id', order.id);
+
+          if (failRes.error && failRes.error.code === '42703') {
+            await supabase
+              .from('orders')
+              .update({
+                payment_status: 'Failed',
+                paystack_gateway_response: gatewayMsg,
+              })
+              .eq('id', order.id);
+          }
+
+          await supabase.from('order_status_history').insert({
+            order_id: order.id,
+            previous_status: order.order_status,
+            new_status: order.order_status,
+            previous_payment_status: order.payment_status,
+            new_payment_status: 'Failed',
+            note: `Paystack webhook: ${gatewayMsg}`,
+            created_at: nowIso,
+          });
         }
       }
     }

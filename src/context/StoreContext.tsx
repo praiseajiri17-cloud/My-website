@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { supabase } from '../lib/supabaseClient';
+import { createClerkSupabaseClient, supabase } from '../lib/supabaseClient';
 import {
   ASSET_MANIFEST,
   CATEGORIES_META,
@@ -19,6 +19,7 @@ import {
   DEFAULT_COLLECTIONS,
   Order,
   OrderStatus,
+  OrderStatusHistoryEntry,
   PaymentStatus,
   Product,
   ProductReview,
@@ -29,8 +30,63 @@ import {
   buildWhatsAppOrderMessage,
   buildWhatsAppOrderUrl,
   formatVariantSize,
-  generateOrderNumber,
+  normalizeOrderStatus,
 } from '../utils/format';
+
+export function mapDbOrderRow(row: any): Order {
+  const historyRows: OrderStatusHistoryEntry[] = Array.isArray(row?.status_history)
+    ? row.status_history.map((h: any) => ({
+        id: String(h.id ?? `hist-${Math.random()}`),
+        orderId: String(h.order_id ?? row.id ?? ''),
+        previousStatus: h.previous_status ? normalizeOrderStatus(h.previous_status) : null,
+        newStatus: normalizeOrderStatus(h.new_status ?? row?.order_status ?? 'Awaiting Payment'),
+        previousPaymentStatus: h.previous_payment_status ?? null,
+        newPaymentStatus: h.new_payment_status ?? null,
+        note: h.note ?? null,
+        changedByClerkId: h.changed_by_clerk_id ?? null,
+        changedByEmail: h.changed_by_email ?? null,
+        createdAt: String(h.created_at ?? row?.created_at ?? new Date().toISOString()),
+      }))
+    : [];
+
+  return {
+    id: String(row.id),
+    orderNumber: String(row.order_number),
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+    updatedAt: row.updated_at ? String(row.updated_at) : String(row.created_at ?? new Date().toISOString()),
+    customer: {
+      fullName: String(row.customer?.fullName ?? ''),
+      email: String(row.customer?.email ?? ''),
+      phone: String(row.customer?.phone ?? ''),
+      state: String(row.customer?.state ?? ''),
+      city: String(row.customer?.city ?? ''),
+      address: String(row.customer?.address ?? ''),
+      notes: typeof row.customer?.notes === 'string' ? row.customer.notes : '',
+    },
+    items: Array.isArray(row.items)
+      ? row.items.map((it: any) => ({
+          productId: String(it.productId ?? ''),
+          productName: String(it.productName ?? it.name ?? ''),
+          sku: String(it.sku ?? ''),
+          size: Number(it.size ?? -1),
+          quantity: Number(it.quantity ?? 1),
+          unitPrice: Number(it.unitPrice ?? 0),
+        }))
+      : [],
+    subtotal: Number(row.subtotal ?? 0),
+    discountCode: row.discount_code ?? undefined,
+    discountAmount: Number(row.discount_amount ?? 0),
+    deliveryFee: Number(row.delivery_fee ?? 0),
+    total: Number(row.total ?? 0),
+    paymentMethod: row.payment_method === 'paystack' ? 'paystack' : 'whatsapp',
+    paymentStatus: (row.payment_status ?? 'Awaiting WhatsApp Confirmation') as PaymentStatus,
+    orderStatus: normalizeOrderStatus(row.order_status ?? 'Awaiting Payment'),
+    paymentReference: row.payment_reference ?? null,
+    paystackGatewayResponse: row.paystack_gateway_response ?? null,
+    idempotencyKey: row.idempotency_key ?? null,
+    statusHistory: historyRows,
+  };
+}
 
 export function isProductPublic(product: Product): boolean {
   if (!product.isActive) return false;
@@ -190,11 +246,24 @@ interface StoreContextValue {
   toggleWishlist: (productId: string) => void;
   isWishlisted: (productId: string) => boolean;
 
-  createWhatsAppOrder: (customer: CustomerDetails) => {
-    order: Order;
-    whatsappUrl: string;
-    messageText: string;
-  };
+  createWhatsAppOrder: (
+    customer: CustomerDetails,
+    options?: {
+      idempotencyKey?: string;
+      getToken?: () => Promise<string | null>;
+    }
+  ) => Promise<{
+    ok: boolean;
+    order?: Order;
+    whatsappUrl?: string;
+    messageText?: string;
+    duplicatePrevented?: boolean;
+    error?: string;
+  }>;
+
+  adminOrdersLoading: boolean;
+  adminOrdersError: string | null;
+  refreshAdminOrders: (getToken: () => Promise<string | null>) => Promise<{ ok: boolean; error?: string }>;
 
   addReview: (review: Omit<ProductReview, 'id' | 'createdAt' | 'status'>) => void;
   subscribeNewsletter: (email: string) => { ok: boolean; message: string };
@@ -205,7 +274,12 @@ interface StoreContextValue {
   approveProductForStorefront: (productId: string, categoryOverride?: string) => void;
   deleteProduct: (productId: string) => void;
   updateProductStock: (productId: string, size: number, stock: number) => void;
-  updateOrderStatus: (orderId: string, orderStatus: OrderStatus, paymentStatus?: PaymentStatus) => void;
+  updateOrderStatus: (
+    orderId: string,
+    orderStatus: OrderStatus,
+    paymentStatus?: PaymentStatus,
+    options?: { note?: string; getToken?: () => Promise<string | null> }
+  ) => Promise<{ ok: boolean; order?: Order; error?: string }>;
   upsertCoupon: (coupon: Coupon) => void;
   toggleCouponActive: (couponId: string) => void;
   deleteCoupon: (couponId: string) => void;
@@ -300,6 +374,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isSearchOpen, setSearchOpen] = useState(false);
   const [activeModalProductId, setActiveModalProductId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [adminOrdersLoading, setAdminOrdersLoading] = useState(false);
+  const [adminOrdersError, setAdminOrdersError] = useState<string | null>(null);
 
   useEffect(() => {
     writeStorage('sage_products_v2', products);
@@ -601,8 +677,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const createWhatsAppOrder = useCallback(
-    (customer: CustomerDetails) => {
-      const orderNumber = generateOrderNumber();
+    async (
+      customer: CustomerDetails,
+      options?: {
+        idempotencyKey?: string;
+        getToken?: () => Promise<string | null>;
+      }
+    ) => {
       const detailedItems = cart
         .map((ci) => {
           const product = products.find((p) => p.id === ci.productId);
@@ -619,115 +700,133 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
 
-      const newOrder: Order = {
-        id: `ord-${Date.now()}`,
-        orderNumber,
-        createdAt: new Date().toISOString(),
-        customer,
-        items: detailedItems.map((d) => ({
-          productId: d.productId,
-          productName: d.name,
-          sku: d.sku,
-          size: d.size,
-          quantity: d.quantity,
-          unitPrice: d.unitPrice,
-        })),
-        subtotal: cartSubtotal,
-        discountCode: activeCoupon?.code,
-        discountAmount: cartDiscountAmount,
-        deliveryFee: cartDeliveryFee,
-        total: cartTotal,
-        paymentMethod: 'whatsapp',
-        paymentStatus: 'Awaiting WhatsApp Confirmation',
-        orderStatus: 'Pending Confirmation',
-      };
-
-      const whatsappPayload = {
-        orderNumber,
-        whatsappBusinessNumber: settings.whatsappNumber,
-        items: detailedItems.map((d) => ({
-          name: d.name,
-          category: d.category,
-          size: d.size,
-          quantity: d.quantity,
-          unitPrice: d.unitPrice,
-        })),
-        subtotal: cartSubtotal,
-        discountCode: activeCoupon?.code,
-        discountAmount: cartDiscountAmount,
-        deliveryFee: cartDeliveryFee,
-        total: cartTotal,
-        customer,
-      };
-
-      const whatsappUrl = buildWhatsAppOrderUrl(whatsappPayload);
-      const messageText = buildWhatsAppOrderMessage(whatsappPayload);
-
-      setOrders((prev) => [newOrder, ...prev]);
-
-      // Save order securely in Supabase database table 'orders'
-      supabase.from('orders').insert([
-        {
-          id: newOrder.id,
-          order_number: newOrder.orderNumber,
-          customer_clerk_id: 'guest-whatsapp',
-          customer: newOrder.customer,
-          items: newOrder.items,
-          subtotal: newOrder.subtotal,
-          discount_code: newOrder.discountCode,
-          discount_amount: newOrder.discountAmount,
-          delivery_fee: newOrder.deliveryFee,
-          total: newOrder.total,
-          payment_method: newOrder.paymentMethod,
-          payment_status: newOrder.paymentStatus,
-          order_status: newOrder.orderStatus,
-        }
-      ]).then(({ error }) => {
-        if (error) console.warn('[Supabase Order Insert Notice]:', error.message);
-      });
-
-      // Send automated email notification to admin via Supabase Edge Function & Resend
-      supabase.functions.invoke('send-order-email', {
-        body: { order: newOrder },
-      }).then(({ error }) => {
-        if (error) console.warn('[Admin Email Notification Notice]:', error.message);
-      });
-
-      if (activeCoupon) {
-        setCoupons((prev) =>
-          prev.map((c) =>
-            c.id === activeCoupon.id ? { ...c, usageCount: c.usageCount + 1 } : c
-          )
-        );
+      if (detailedItems.length === 0) {
+        return {
+          ok: false,
+          error: 'Your shopping bag is empty. Add items before placing a WhatsApp order.',
+        };
       }
 
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          type: 'order',
-          title: `New WhatsApp Order ${orderNumber}`,
-          message: `${customer.fullName} (${customer.city}, ${customer.state}) — ₦${cartTotal.toLocaleString('en-NG')}`,
-          createdAt: new Date().toISOString(),
-          read: false,
-          orderId: newOrder.id,
-        },
-        ...prev,
-      ]);
+      try {
+        const token = options?.getToken ? await options.getToken().catch(() => null) : null;
+        const client = token ? createClerkSupabaseClient(async () => token) : supabase;
 
-      clearCart();
-      return { order: newOrder, whatsappUrl, messageText };
+        const { data, error } = await client.functions.invoke('create-whatsapp-order', {
+          body: {
+            items: detailedItems.map((d) => ({
+              productId: d.productId,
+              productName: d.name,
+              sku: d.sku,
+              size: d.size,
+              quantity: d.quantity,
+              unitPrice: d.unitPrice,
+            })),
+            customer,
+            couponCode: activeCoupon?.code ?? null,
+            idempotencyKey: options?.idempotencyKey ?? null,
+            deliveryFeeOverride: cartDeliveryFee,
+          },
+        });
+
+        if (error || !data?.success || !data?.order) {
+          const message =
+            data?.error ||
+            error?.message ||
+            'Unable to save your order right now. Please check your connection and retry.';
+          pushToast('Order Save Failed', message, 'error');
+          return { ok: false, error: message };
+        }
+
+        const persistedOrder = mapDbOrderRow(data.order);
+        const duplicatePrevented = Boolean(data.duplicatePrevented);
+
+        const whatsappPayload = {
+          orderNumber: persistedOrder.orderNumber,
+          whatsappBusinessNumber: settings.whatsappNumber,
+          items: detailedItems.map((d) => ({
+            name: d.name,
+            category: d.category,
+            size: d.size,
+            quantity: d.quantity,
+            unitPrice: d.unitPrice,
+          })),
+          subtotal: persistedOrder.subtotal,
+          discountCode: persistedOrder.discountCode,
+          discountAmount: persistedOrder.discountAmount,
+          deliveryFee: persistedOrder.deliveryFee,
+          total: persistedOrder.total,
+          customer: persistedOrder.customer,
+        };
+
+        const whatsappUrl = buildWhatsAppOrderUrl(whatsappPayload);
+        const messageText = buildWhatsAppOrderMessage(whatsappPayload);
+
+        setOrders((prev) => {
+          const withoutDup = prev.filter(
+            (o) => o.id !== persistedOrder.id && o.orderNumber !== persistedOrder.orderNumber
+          );
+          return [persistedOrder, ...withoutDup];
+        });
+
+        if (!duplicatePrevented) {
+          // Notify admin via email best-effort after order is safely stored in Supabase
+          supabase.functions
+            .invoke('send-order-email', {
+              body: {
+                type: 'new-order',
+                order: persistedOrder,
+                siteUrl: typeof window !== 'undefined' ? window.location.origin : '',
+              },
+            })
+            .then(({ error: mailErr }) => {
+              if (mailErr) console.warn('[Admin Email Notification Notice]:', mailErr.message);
+            });
+
+          if (activeCoupon) {
+            setCoupons((prev) =>
+              prev.map((c) =>
+                c.id === activeCoupon.id ? { ...c, usageCount: c.usageCount + 1 } : c
+              )
+            );
+          }
+
+          setNotifications((prev) => [
+            {
+              id: `notif-${Date.now()}`,
+              type: 'order',
+              title: `New WhatsApp Order ${persistedOrder.orderNumber}`,
+              message: `${customer.fullName} (${customer.city}, ${customer.state}) — ₦${persistedOrder.total.toLocaleString('en-NG')}`,
+              createdAt: persistedOrder.createdAt,
+              read: false,
+              orderId: persistedOrder.id,
+            },
+            ...prev,
+          ]);
+        }
+
+        clearCart();
+        return {
+          ok: true,
+          order: persistedOrder,
+          whatsappUrl,
+          messageText,
+          duplicatePrevented,
+        };
+      } catch (err: any) {
+        const message = err?.message || 'Unable to save order to database. Please retry.';
+        pushToast('Order Save Failed', message, 'error');
+        return { ok: false, error: message };
+      }
     },
     [
       cart,
       products,
       getProductUnitPrice,
-      cartSubtotal,
       activeCoupon,
-      cartDiscountAmount,
       cartDeliveryFee,
-      cartTotal,
       settings.whatsappNumber,
       clearCart,
+      pushToast,
     ]
   );
 
@@ -960,20 +1059,103 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   }, []);
 
+  const refreshAdminOrders = useCallback(
+    async (getToken: () => Promise<string | null>): Promise<{ ok: boolean; error?: string }> => {
+      setAdminOrdersLoading(true);
+      setAdminOrdersError(null);
+      try {
+        const token = await getToken();
+        if (!token) {
+          const msg = 'Administrator authentication token unavailable. Please sign in again.';
+          setAdminOrdersError(msg);
+          return { ok: false, error: msg };
+        }
+        const client = createClerkSupabaseClient(async () => token);
+        const { data, error } = await client.functions.invoke('admin-orders', {
+          body: { action: 'list' },
+        });
+
+        if (error || !data?.success) {
+          const msg = data?.error || error?.message || 'Unable to load orders from Supabase.';
+          setAdminOrdersError(msg);
+          return { ok: false, error: msg };
+        }
+
+        const liveOrders = Array.isArray(data.orders) ? data.orders.map(mapDbOrderRow) : [];
+        setOrders(liveOrders);
+        return { ok: true };
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to load orders from Supabase.';
+        setAdminOrdersError(msg);
+        return { ok: false, error: msg };
+      } finally {
+        setAdminOrdersLoading(false);
+      }
+    },
+    []
+  );
+
   const updateOrderStatus = useCallback(
-    (orderId: string, orderStatus: OrderStatus, paymentStatus?: PaymentStatus) => {
+    async (
+      orderId: string,
+      orderStatus: OrderStatus,
+      paymentStatus?: PaymentStatus,
+      options?: { note?: string; getToken?: () => Promise<string | null> }
+    ): Promise<{ ok: boolean; order?: Order; error?: string }> => {
+      const normalizedStatus = normalizeOrderStatus(orderStatus);
+
+      if (options?.getToken) {
+        try {
+          const token = await options.getToken();
+          if (!token) {
+            const msg = 'Administrator session expired. Please sign in again.';
+            pushToast('Update Failed', msg, 'error');
+            return { ok: false, error: msg };
+          }
+          const client = createClerkSupabaseClient(async () => token);
+          const { data, error } = await client.functions.invoke('admin-orders', {
+            body: {
+              action: 'update-status',
+              orderId,
+              orderStatus: normalizedStatus,
+              paymentStatus,
+              note: options.note,
+            },
+          });
+
+          if (error || !data?.success || !data?.order) {
+            const msg = data?.error || error?.message || 'Failed to update order status in Supabase.';
+            pushToast('Update Failed', msg, 'error');
+            return { ok: false, error: msg };
+          }
+
+          const updatedOrder = mapDbOrderRow(data.order);
+          setOrders((prev) =>
+            prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+          );
+          pushToast('Order Saved in Supabase', `${updatedOrder.orderNumber} updated to ${updatedOrder.orderStatus}.`, 'gold');
+          return { ok: true, order: updatedOrder };
+        } catch (err: any) {
+          const msg = err?.message || 'Failed to update order status in Supabase.';
+          pushToast('Update Failed', msg, 'error');
+          return { ok: false, error: msg };
+        }
+      }
+
       setOrders((prev) =>
         prev.map((o) =>
           o.id === orderId
             ? {
                 ...o,
-                orderStatus,
+                orderStatus: normalizedStatus,
                 paymentStatus: paymentStatus ?? o.paymentStatus,
+                updatedAt: new Date().toISOString(),
               }
             : o
         )
       );
-      pushToast('Order Status Updated', `Order updated to ${orderStatus}.`, 'gold');
+      pushToast('Order Status Updated', `Order updated to ${normalizedStatus}.`, 'gold');
+      return { ok: true };
     },
     [pushToast]
   );
@@ -1123,6 +1305,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     toggleWishlist,
     isWishlisted,
     createWhatsAppOrder,
+    adminOrdersLoading,
+    adminOrdersError,
+    refreshAdminOrders,
     addReview,
     subscribeNewsletter,
     upsertProduct,

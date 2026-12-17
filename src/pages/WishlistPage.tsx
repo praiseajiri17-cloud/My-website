@@ -44,7 +44,7 @@ export const WishlistPage: React.FC = () => {
             Personal Archive
           </p>
           <h1 className="font-serif text-3xl sm:text-5xl font-semibold">
-            Saved Wishlist ({savedProducts.length})
+            Saved Wishlist
           </h1>
           <p className="text-sm text-[#9C978E]">
             Keep your preferred silhouettes ready for immediate WhatsApp or online checkout.
@@ -86,12 +86,12 @@ export const WishlistPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openProductModal(product.id)}
-                      className="block w-full aspect-[4/3] bg-[#0A0A0B] overflow-hidden"
+                      className="block w-full aspect-[4/3] bg-[#0A0A0B] p-3 border-b border-white/8 overflow-hidden"
                     >
                       <LuxuryImage
                         src={product.images[0]?.url ?? ''}
                         alt={product.name}
-                        objectPosition={product.images[0]?.objectPosition}
+                        fit="contain"
                       />
                     </button>
                     <div className="p-5 space-y-2">
@@ -129,7 +129,7 @@ export const WishlistPage: React.FC = () => {
                           {availableSizes.length > 0 ? (
                             availableSizes.map((s) => (
                               <option key={s.size} value={s.size}>
-                                {formatVariantSize(s.size, product.category)} ({s.stock} left)
+                                {formatVariantSize(s.size, product.category)}
                               </option>
                             ))
                           ) : (

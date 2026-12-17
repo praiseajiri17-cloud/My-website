@@ -99,21 +99,35 @@ export interface CartItem {
   quantity: number;
 }
 
+export const ORDER_STATUS_WORKFLOW = [
+  'Awaiting Payment',
+  'Payment Received',
+  'Processing',
+  'Ready for Dispatch',
+  'Dispatched',
+  'Delivered',
+  'Cancelled',
+] as const;
+
+export type CanonicalOrderStatus = (typeof ORDER_STATUS_WORKFLOW)[number];
+
 export type OrderStatus =
+  | CanonicalOrderStatus
   | 'Pending Confirmation'
-  | 'Processing'
-  | 'Quality Inspection'
-  | 'Dispatched'
-  | 'Delivered'
-  | 'Cancelled';
+  | 'Quality Inspection';
 
 export type PaymentMethod = 'whatsapp' | 'paystack';
 
-export type PaymentStatus =
-  | 'Awaiting WhatsApp Confirmation'
-  | 'Pending Verification'
-  | 'Paid'
-  | 'Unpaid';
+export const PAYMENT_STATUS_OPTIONS = [
+  'Awaiting WhatsApp Confirmation',
+  'Pending Verification',
+  'Paid',
+  'Failed',
+  'Abandoned',
+  'Unpaid',
+] as const;
+
+export type PaymentStatus = (typeof PAYMENT_STATUS_OPTIONS)[number];
 
 export interface OrderItem {
   productId: string;
@@ -134,10 +148,24 @@ export interface CustomerDetails {
   notes?: string;
 }
 
+export interface OrderStatusHistoryEntry {
+  id: string;
+  orderId: string;
+  previousStatus: string | null;
+  newStatus: string;
+  previousPaymentStatus?: string | null;
+  newPaymentStatus?: string | null;
+  note?: string | null;
+  changedByClerkId?: string | null;
+  changedByEmail?: string | null;
+  createdAt: string;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
   createdAt: string;
+  updatedAt?: string;
   customer: CustomerDetails;
   items: OrderItem[];
   subtotal: number;
@@ -148,6 +176,10 @@ export interface Order {
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
+  paymentReference?: string | null;
+  paystackGatewayResponse?: string | null;
+  idempotencyKey?: string | null;
+  statusHistory?: OrderStatusHistoryEntry[];
 }
 
 export interface Coupon {
